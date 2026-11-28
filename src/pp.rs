@@ -478,12 +478,13 @@ fn scan_block_comments(line: &str, blocks: &mut Vec<u8>) {
             }
             _ => {}
         }
-        if c == b'(' && b.get(i + 1) == Some(&b'*') {
+        // A `(*` or `{` inside a string literal is text, not a comment opener (as in the lexer).
+        if !in_str && c == b'(' && b.get(i + 1) == Some(&b'*') {
             blocks.push(b'(');
             i += 2;
             continue;
         }
-        if c == b'{' {
+        if !in_str && c == b'{' {
             blocks.push(b'{');
         } else if blocks.is_empty() {
             if c == b'"' {
@@ -544,7 +545,8 @@ pub fn preprocess(file: u32, src: &str, defined: &mut HashSet<String>, predef: &
                     continue;
                 }
             }
-            if active && starts_asm(line) {
+            // A comment line that begins with the word `Asm` is not an assembler block.
+            if active && !was_in_comment && starts_asm(line) {
                 in_asm = true;
             }
             out.push_str(if active { line } else { "" });
@@ -776,5 +778,35 @@ mod tests {
         let (t, errs) = run("#define LED RB3\n#define Msg hello world\n#define A 3\n#define A\n#if A = 3\nBAD\n#endif\n#ifdef led\nYES\n#endif\n", &p);
         assert_eq!(errs, 1, "only the comparison of the valueless A: {t:?}");
         assert!(t.contains("YES") && !t.contains("BAD"), "{t:?}");
+    }
+
+    #[test]
+    fn comment_openers_in_a_string_are_text() {
+        let p = Predef::default();
+        for s in ["\"{\"", "\"(*\"", "\"a{b(*c\""] {
+            let src = format!("s = {s}\n#define FOO\n#ifdef FOO\nYES\n#else\nNO\n#endif\n");
+            let (t, errs) = run(&src, &p);
+            assert_eq!(errs, 0, "{t:?}");
+            assert!(t.contains("YES") && !t.contains("NO") && !t.contains('#'), "{s}: {t:?}");
+        }
+        // a real comment after a string still opens, and hides the directive inside it
+        let (t, errs) = run("s = \"x\" { c\n#define FOO\n}\n#ifdef FOO\nBAD\n#endif\n", &p);
+        assert_eq!(errs, 0, "{t:?}");
+        assert!(!t.contains("BAD"), "{t:?}");
+    }
+
+    #[test]
+    fn asm_at_the_start_of_a_comment_line_is_text() {
+        let p = Predef::default();
+        for (open, close) in [("(*", "*)"), ("{", "}")] {
+            let src = format!("{open}\n  Asm blocks are passed through raw.\n{close}\n#define FOO\n#ifdef FOO\nYES\n#else\nNO\n#endif\n");
+            let (t, errs) = run(&src, &p);
+            assert_eq!(errs, 0, "{t:?}");
+            assert!(t.contains("YES") && !t.contains("NO") && !t.contains('#'), "{open}: {t:?}");
+        }
+        // a real Asm block after the comment still passes its body through raw
+        let (t, errs) = run("(*\nAsm\n*)\nAsm\n#notadirective\nEnd Asm\n#ifdef FOO\nBAD\n#endif\n", &p);
+        assert_eq!(errs, 0, "{t:?}");
+        assert!(t.contains("#notadirective") && !t.contains("BAD"), "{t:?}");
     }
 }
