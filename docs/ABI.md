@@ -77,7 +77,7 @@ convention. Measured against the cost model (open question 3) in M5.
   only when reached. `__mulN` uses the hardware multiplier (partial products `A[i]*B[j]`, `i+j < N`,
   summed in `__C`); a multiply by a constant is expanded inline with `MULLW` and calls no helper. Both
   clobber `PRODH:PRODL` and `__C`. Division truncates toward zero; the remainder has the dividend's sign; division
-  by zero yields an all-ones quotient and the dividend as remainder (no trap).
+  by zero yields an all-ones quotient (-1 for a signed type, whatever the dividend's sign) and the dividend as remainder (no trap).
   `__smul4` multiplies two sign-extended 16-bit values (`__A0:1`, `__B0:1`) into the 32 bits of `__A`: four
   `MULWF`, then each operand subtracted from the high half where the other is negative. It forms the product
   in `__A2:3` and `__B2:3`, so it needs only the low two bytes of each operand and clobbers `__B`.

@@ -921,7 +921,7 @@ Highest precedence first:
 * **Narrowing.** A constant that does not fit is an error; a non-constant narrowing is the warning
   `W-NARROW` (error under `#option Strict = true`).
 * **Division and `Mod`** truncate toward zero; `Mod` takes the dividend's sign. Divide by zero at run
-  time gives an all-ones quotient and the dividend as remainder; in a constant expression it is an
+  time gives an all-ones quotient (-1 for a signed type) and the dividend as remainder; in a constant expression it is an
   error. A division by a power-of-two constant becomes a shift. A constant multiplier becomes shifts
   or `MULLW` steps. A Byte, and under `Optimize = Speed` a Word, divided by a constant uses a reciprocal
   multiply; an unsigned `LongWord` divided by a constant from 3 to 255 uses a short byte-divisor routine. A `/`

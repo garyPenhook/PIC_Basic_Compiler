@@ -6349,9 +6349,14 @@ impl<'p> Gen<'p> {
                 self.label(&pb);
                 self.call_helper(format!("div{n}"));
                 let rd = self.fresh();
-                // quotient negative when exactly one operand was: bit 0 xor bit 1 of `__D1`
+                // quotient negative when exactly one operand was: bit 0 xor bit 1 of `__D1`. A nonzero divisor gives a
+                // magnitude of at most 2^(8n-1), so the top bit is set only by a zero divisor (all ones, which must stay
+                // -1, D31) or by exactly 2^(8n-1), which negates to itself: either way the negation is skipped.
                 self.fop("rrncf", &d1, "w");
                 self.fop("xorwf", &d1, "w");
+                let qtop = self.a(n - 1);
+                self.fbit("btfsc", &qtop, 7);
+                self.ins("bcf WREG, 0, c");
                 self.ins("btfss WREG, 0, c");
                 self.br(Cc::Always, &rd);
                 self.neg_reg(0, n);

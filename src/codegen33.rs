@@ -1770,7 +1770,9 @@ impl<'p> G<'p> {
                 "sdiv32" => [
                     "__sdiv32:", "        clr W7", "        btss W1,#15", "        bra 1f", "        com W0,W0", "        com W1,W1", "        add #1,W0", "        addc #0,W1",
                     "        mov #3,W7", "1:      btss W3,#15", "        bra 2f", "        com W2,W2", "        com W3,W3", "        add #1,W2", "        addc #0,W3",
-                    "        btg W7,#0", "2:      rcall __udiv32", "        btss W7,#0", "        bra 3f", "        com W0,W0", "        com W1,W1", "        add #1,W0",
+                    // A nonzero divisor gives a magnitude of at most 2^31: bit 31 set means a zero divisor (all ones,
+                    // which must stay -1, D31) or exactly 2^31, which negates to itself, so the negation is skipped.
+                    "        btg W7,#0", "2:      rcall __udiv32", "        btsc W1,#15", "        bclr W7,#0", "        btss W7,#0", "        bra 3f", "        com W0,W0", "        com W1,W1", "        add #1,W0",
                     "        addc #0,W1", "3:      btss W7,#1", "        return", "        com W4,W4", "        com W5,W5", "        add #1,W4", "        addc #0,W5",
                     "        return",
                 ]

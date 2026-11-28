@@ -266,6 +266,11 @@ impl<'p> G<'p> {
         self.helpers.insert(format!("udiv{n}"));
         self.call(&format!("__udiv{n}"));
         let (q, r) = (self.fresh(), self.fresh());
+        // A nonzero divisor gives a magnitude of at most 2^(8n-1), so the top bit is set only by a zero divisor (all
+        // ones, which must stay -1, D31) or by exactly 2^(8n-1), which negates to itself: skip the negation for both.
+        let top_q = self.a(n - 1);
+        self.fbit("btfsc", &top_q, 7);
+        self.fbit("bcf", &d1, 1);
         self.fbit("btfss", &d1, 1);
         self.br(Cc::Always, &q);
         self.neg_reg(0, n);

@@ -258,7 +258,7 @@ This is the core efficiency rule of the language.
    target or an explicit `Word(…)`/`LongWord(…)` conversion to silence it. The programmer, not the
    compiler, decides when wrapping is wanted. This keeps the cheap 8-bit code without making
    overflow silent.
-5. **Division and modulo** use the evaluation width above, truncate toward zero, and `Mod` takes the dividend's sign (D31); dividing by zero at run time gives an all-ones quotient and the dividend as remainder; division by a constant power of two
+5. **Division and modulo** use the evaluation width above, truncate toward zero, and `Mod` takes the dividend's sign (D31); dividing by zero at run time gives an all-ones quotient (-1 for a signed type, whatever the dividend's sign) and the dividend as remainder; division by a constant power of two
    becomes a shift; division by zero in a constant expression is an error.
 6. **Shifts.** The shift count must be a constant or a `Byte`; shifting by the operand width or
    more yields 0 (or the sign for arithmetic right shift of signed values). `>>` is arithmetic for
