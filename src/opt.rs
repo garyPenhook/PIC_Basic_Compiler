@@ -554,8 +554,9 @@ fn propagate_params(p: &mut Program) -> bool {
     for f in &per {
         all.addr.extend(f.addr.iter());
     }
-    // Entered from outside the call graph the pass sees: handlers, and routines C calls.
-    let isr: HashSet<FuncId> = p.isrs.iter().map(|(f, _)| *f).chain(p.exports.iter().map(|e| e.func)).collect();
+    // Entered from outside the call graph the pass sees: handlers, routines C calls, and routines raw assembly
+    // calls (`reachable_otherwise`) with arguments this pass does not see.
+    let isr: HashSet<FuncId> = p.isrs.iter().map(|(f, _)| *f).chain(p.exports.iter().map(|e| e.func)).chain(reachable_otherwise(p)).collect();
     let saved = saved_funcs(p);
     let mut changed = false;
     for fi in 0..p.funcs.len() {
@@ -721,8 +722,9 @@ fn specialize_literals(p: &mut Program) -> bool {
             text.insert(v, b.clone());
         }
     }
-    // Entered from outside the call graph the pass sees: handlers, and routines C calls.
-    let isr: HashSet<FuncId> = p.isrs.iter().map(|(f, _)| *f).chain(p.exports.iter().map(|e| e.func)).collect();
+    // Entered from outside the call graph the pass sees: handlers, routines C calls, and routines raw assembly
+    // calls (`reachable_otherwise`) with arguments this pass does not see.
+    let isr: HashSet<FuncId> = p.isrs.iter().map(|(f, _)| *f).chain(p.exports.iter().map(|e| e.func)).chain(reachable_otherwise(p)).collect();
     let saved = saved_funcs(p);
     let mut changed = false;
     for fi in 0..p.funcs.len() {
