@@ -1,4 +1,4 @@
-' expect: FT_FT_A=1 FT_FT_B=1 FT_FT_C=1 FT_FT_D=1 FT_FT_E=1 FT_FT_F=1 FT_FT_G=1 FT_FT_H=1 FT_FT_I=1 FT_FT_J=1 FT_FT_K=1 FT_FT_L=1 FT_FT_M=1 FT_FT_N=1 FT_FT_O=1
+' expect: FT_FT_A=1 FT_FT_B=1 FT_FT_C=1 FT_FT_D=1 FT_FT_E=1 FT_FT_F=1 FT_FT_G=1 FT_FT_H=1 FT_FT_I=1 FT_FT_J=1 FT_FT_K=1 FT_FT_L=1 FT_FT_M=1 FT_FT_N=1 FT_FT_O=1 FT_FT_P=1 FT_FT_Q=1 FT_FT_R=1 FT_FT_S=1
 Program Ft
 Device = 18F27Q10
 Clock = 64
@@ -25,6 +25,10 @@ Dim ft_l As Boolean
 Dim ft_m As Boolean
 Dim ft_n As Boolean
 Dim ft_o As Boolean
+Dim ft_p As Boolean
+Dim ft_q As Boolean
+Dim ft_r As Boolean
+Dim ft_s As Boolean
 b = 42
 FmtDec(b, 5, "0")
 ft_a = FmtBuf = "00042"
@@ -66,3 +70,14 @@ FmtBin(Byte(5), 8)
 ft_n = FmtBuf = "00000101"
 FmtBin(w, 3)
 ft_o = FmtBuf = "111"
+' A width over 32 is capped at 32, sign included (it used to write the "-" at FmtBuf(255) with a "0" fill).
+sb = -42
+FmtSDec(sb, 40, "0")
+ft_p = FmtBuf = "-0000000000000000000000000000042"
+FmtSDec(sb, 32, "0")
+ft_q = FmtBuf = "-0000000000000000000000000000042"
+FmtSDec(sb, 40, " ")
+ft_r = FmtBuf = "                             -42"
+si = -42
+FmtSDec(si, 255, "0")
+ft_s = FmtBuf = "-0000000000000000000000000000042"

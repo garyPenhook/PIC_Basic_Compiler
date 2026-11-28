@@ -94,6 +94,10 @@ Private Function PadSign(ByVal p As Byte, ByVal width As Byte, ByVal fill As Cha
     If Not neg Then
         p = Pad(p, width, fill)
     ElseIf fill = "0" Then
+        ' Cap the width before taking the sign out of it, or the zeros fill all 32 places and the sign has none.
+        If width > 32 Then
+            width = 32
+        End If
         If width > 0 Then
             Dec(width)
         End If
