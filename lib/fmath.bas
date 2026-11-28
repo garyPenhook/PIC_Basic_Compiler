@@ -105,6 +105,12 @@ Public Function FExp(ByVal x As Float) As Float
         t = (t + 0.5) * r
         t = (t + 1) * r + 1
         r = t
+        ' n reaches 128 for x above about 88.376, which a ShortInt cannot hold. n stays in -126 to 128 (the tests above), so
+        ' its low byte is $80 only then: double r (it is near 1, so adding one to its exponent is exact) and scale by 127.
+        If n.Byte0 = $80 Then
+            rw.Word1 = rw.Word1 + $80
+            Dec(n.Byte0)
+        End If
         rw = FScale(rw, ShortInt(n))
     End If
     Result = r
