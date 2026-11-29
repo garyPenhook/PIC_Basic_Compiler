@@ -765,7 +765,9 @@ fn specialize_literals(p: &mut Program) -> bool {
                 continue;
             }
             let f = p.flash.len();
-            p.flash.push(FlashObj { asm: format!("__SLIT{f}"), bytes: table });
+            // Not `__SLIT{f}`: `specialize_const_arrays` removes tables, so the count can repeat a name still in use.
+            let asm = (0..).map(|n| format!("__SLIT{n}")).find(|a| p.flash.iter().all(|t| &t.asm != a)).unwrap();
+            p.flash.push(FlashObj { asm, bytes: table });
             m_block(&mut p.funcs[fi].body, &mut |e: &mut Ex| {
                 if let ExK::Load(pl) = &mut e.k
                     && matches!(pl.base, Base::Ptr(v) if v == pv)
@@ -808,6 +810,285 @@ fn specialize_literals(p: &mut Program) -> bool {
         }
     }
     changed
+}
+
+/// A `ByRefConst` array parameter that every caller sets to a whole constant array (`Draw(Font)`) reads the table
+/// in program memory with `TBLRD` instead of its RAM copy (D48): the parameter becomes a Word offset into the table,
+/// and the start-up copy goes once nothing else passes that array by reference. When the callers pass different
+/// tables, the tables are moved into one (at most 64 KB), and every other use of them follows (`relocate_flash`).
+/// Only a parameter the routine reads in expressions: one passed on, stored through, used at statement level or
+/// whose address is taken keeps its RAM copy. Its `Bound` length (offset 2) stays as it is.
+fn specialize_const_arrays(p: &mut Program) -> bool {
+    let mut all = Facts::default();
+    let mut per: Vec<Facts> = Vec::new();
+    for f in &p.funcs {
+        per.push(scan(&f.body));
+    }
+    for (_, body) in all_bodies(p) {
+        w_block(&mut all, body);
+    }
+    // The table behind each RAM copy, as (table, offset): the source of its start-up copy (`flash_copy`). The offset
+    // is 0 until a merge below has moved the table into another one.
+    let mut table_of: HashMap<VarId, (usize, u32)> = HashMap::new();
+    for s in &p.main.body {
+        if let St::Copy { dst, src, bytes } = &s.st
+            && let (Base::Var(v), Base::Flash(f)) = (&dst.base, &src.base)
+            && dst.off == 0 && dst.idx.is_none() && src.idx.is_none() && dst.bit.is_none() && src.bit.is_none()
+            && p.vars[*v].name == "(constant array)"
+            && p.vars[*v].bytes == *bytes
+        {
+            table_of.insert(*v, (*f, src.off));
+        }
+    }
+    if table_of.is_empty() {
+        return false;
+    }
+    // Entered from outside the call graph the pass sees, as in `specialize_literals`.
+    let isr: HashSet<FuncId> = p.isrs.iter().map(|(f, _)| *f).chain(p.exports.iter().map(|e| e.func)).chain(reachable_otherwise(p)).collect();
+    let saved = saved_funcs(p);
+    let mut changed = false;
+    for fi in 0..p.funcs.len() {
+        if isr.contains(&fi) || all.faddr.contains(&fi) || per[fi].asm || saved.contains(&fi) || p.funcs[fi].ext {
+            continue;
+        }
+        let Some(sites) = all.sites.get(&fi) else { continue };
+        if sites.is_empty() {
+            continue;
+        }
+        for &pv in &p.funcs[fi].params.clone() {
+            let var = &p.vars[pv];
+            let f = &per[fi];
+            if var.kind != VarKind::Param || !var.by_ref || var.volatile || !matches!(var.ty, Ty::Array(..)) || !f.read.contains(&pv)
+                || f.ptr_stmt.contains(&pv) || f.ptr_written.contains(&pv) || f.addr.contains(&pv) || f.written.contains(&pv)
+            {
+                continue;
+            }
+            // The tables every call passes (through their RAM copies), in the order first seen.
+            let mut slices: Vec<(usize, u32)> = Vec::new();
+            let mut ok = true;
+            for site in sites {
+                let arg = site.iter().find(|(pl, _)| matches!(pl.base, Base::Var(v) if v == pv) && pl.off == 0);
+                match arg {
+                    Some((_, Ex { k: ExK::Addr(a), .. })) if a.off == 0 && a.idx.is_none() && a.bit.is_none() && a.dbit.is_none() => match a.base {
+                        Base::Var(l) if table_of.contains_key(&l) => {
+                            let t = table_of[&l];
+                            if !slices.contains(&t) {
+                                slices.push(t);
+                            }
+                        }
+                        _ => ok = false,
+                    },
+                    _ => ok = false,
+                }
+                if !ok {
+                    break;
+                }
+            }
+            if !ok || slices.is_empty() {
+                continue;
+            }
+            let mut tables: Vec<usize> = Vec::new();
+            for &(t, _) in &slices {
+                if !tables.contains(&t) {
+                    tables.push(t);
+                }
+            }
+            // The parameter's own value may be read only for its length (`Bound`, offset 2).
+            let mut body = p.funcs[fi].body.clone();
+            let mut bad = false;
+            let mut check = |pl: &Place| {
+                if pl.base == Base::Var(pv) && pl.off != 2 {
+                    bad = true;
+                }
+            };
+            m_block(&mut body, &mut |e: &mut Ex| {
+                if let ExK::Load(pl) | ExK::Addr(pl) = &e.k {
+                    check(pl);
+                }
+            });
+            stmt_places(&mut body, &mut |pl: &mut Place| check(pl), &mut |_| {});
+            if bad {
+                continue;
+            }
+            // A routine that reads the parameter only for `Bound` needs no table: its callers pass 0 and nothing merges.
+            let mut reads = false;
+            m_block(&mut body, &mut |e: &mut Ex| reads |= matches!(&e.k, ExK::Load(pl) if pl.base == Base::Ptr(pv)));
+            if !reads {
+                tables.truncate(1);
+            }
+            let total: usize = tables.iter().map(|&t| p.flash[t].bytes.len()).sum();
+            if total > 0xFFFF {
+                continue;
+            }
+            // Reads through the pointer read the table at the offset the parameter now holds.
+            let target = if tables.len() == 1 { tables[0] } else { p.flash.len() };
+            let mut left = false;
+            m_block(&mut body, &mut |e: &mut Ex| {
+                if let ExK::Load(pl) = &mut e.k
+                    && pl.base == Base::Ptr(pv)
+                {
+                    pl.base = Base::Flash(target);
+                    let at = Ex::new(ExK::Load(Place { base: Base::Var(pv), off: 0, bit: None, idx: None, dbit: None, ty: WORD }), 16, false);
+                    let sum = match pl.idx.take() {
+                        Some(i) => Ex::new(ExK::Bin(BinKind::Add, Box::new(at), Box::new(conv16(*i))), 16, false),
+                        None => at,
+                    };
+                    pl.idx = Some(Box::new(sum));
+                }
+            });
+            m_block(&mut body, &mut |e: &mut Ex| {
+                if let ExK::Load(pl) | ExK::Addr(pl) = &e.k
+                    && pl.base == Base::Ptr(pv)
+                {
+                    left = true;
+                }
+            });
+            stmt_places(&mut body, &mut |pl: &mut Place| left |= pl.base == Base::Ptr(pv), &mut |_| {});
+            if left {
+                continue;
+            }
+            p.funcs[fi].body = body;
+            if tables.len() > 1 {
+                let mut data: Vec<u8> = Vec::new();
+                let mut moved: HashMap<usize, (usize, u32)> = HashMap::new();
+                for &t in &tables {
+                    moved.insert(t, (target, data.len() as u32));
+                    data.extend(std::mem::take(&mut p.flash[t].bytes));
+                }
+                let asm = (0..).map(|n| format!("__CAT{n}")).find(|a| p.flash.iter().all(|f| &f.asm != a)).unwrap();
+                p.flash.push(FlashObj { asm, bytes: data });
+                relocate_flash(p, &moved);
+                for t in table_of.values_mut() {
+                    if let Some(&(t2, o)) = moved.get(&t.0) {
+                        *t = (t2, t.1 + o);
+                    }
+                }
+                // The emptied tables go (an empty one would be an empty `db`), and the ones after them move down.
+                let mut renum: HashMap<usize, (usize, u32)> = HashMap::new();
+                let mut next = 0;
+                for i in 0..p.flash.len() {
+                    if !moved.contains_key(&i) {
+                        if i != next {
+                            renum.insert(i, (next, 0));
+                        }
+                        next += 1;
+                    }
+                }
+                let mut i = 0;
+                p.flash.retain(|_| {
+                    i += 1;
+                    !moved.contains_key(&(i - 1))
+                });
+                relocate_flash(p, &renum);
+                for t in table_of.values_mut() {
+                    if let Some(&(t2, _)) = renum.get(&t.0) {
+                        t.0 = t2;
+                    }
+                }
+            }
+            // Callers pass the offset of their table instead of the address of its RAM copy.
+            let set = |args: &mut [(Place, Ex)]| {
+                for (pl, e) in args {
+                    if matches!(pl.base, Base::Var(v) if v == pv)
+                        && pl.off == 0
+                        && let ExK::Addr(a) = &e.k
+                        && let Base::Var(l) = a.base
+                        && let Some(&(_, o)) = table_of.get(&l)
+                    {
+                        let o = if reads { o } else { 0 };
+                        pl.ty = WORD;
+                        *e = Ex::konst(o, 16, false);
+                    }
+                }
+            };
+            for (_, body) in all_bodies(p) {
+                each_call(body, &mut |g, args| {
+                    if *g == fi {
+                        set(args);
+                    }
+                });
+                m_block(body, &mut |e: &mut Ex| {
+                    if let ExK::Call(g, args) = &mut e.k
+                        && *g == fi
+                    {
+                        set(args);
+                    }
+                });
+            }
+            let var = &mut p.vars[pv];
+            var.by_ref = false;
+            var.ty = if var.bytes == 4 { Ty::Array(Box::new(WORD), 2) } else { WORD };
+            changed = true;
+        }
+    }
+    if changed {
+        // A RAM copy nothing reads any more loses its start-up copy, and with it its RAM.
+        let copy_of = |s: &S| match &s.st {
+            St::Copy { dst, .. } => match dst.base {
+                Base::Var(v) if table_of.contains_key(&v) && dst.off == 0 => Some(v),
+                _ => None,
+            },
+            _ => None,
+        };
+        let mut rest = Facts::default();
+        for f in &p.funcs {
+            w_block(&mut rest, &f.body);
+        }
+        for s in &p.main.body {
+            if copy_of(s).is_none() {
+                w_block(&mut rest, std::slice::from_ref(s));
+            }
+        }
+        p.main.body.retain(|s| copy_of(s).is_none_or(|v| rest.read.contains(&v) || rest.addr.contains(&v) || rest.written.contains(&v)));
+    }
+    changed
+}
+
+/// Moves constant tables into others: every place, address and seek of table `t` in `moved` names `(t2, o)`'s table
+/// `t2` instead, `o` bytes further on.
+fn relocate_flash(p: &mut Program, moved: &HashMap<usize, (usize, u32)>) {
+    let fix = |pl: &mut Place| {
+        if let Base::Flash(t) | Base::FlashNext(t) = &mut pl.base
+            && let Some(&(t2, o)) = moved.get(t)
+        {
+            *t = t2;
+            pl.off += o;
+        }
+    };
+    fn seeks(b: &mut [S], moved: &HashMap<usize, (usize, u32)>) {
+        for s in b {
+            match &mut s.st {
+                St::FlashSeek(t, n, _) => {
+                    if let Some(&(t2, o)) = moved.get(t) {
+                        *t = t2;
+                        *n = n.wrapping_add(o);
+                    }
+                }
+                St::If(arms, other) => {
+                    for (_, blk) in arms {
+                        seeks(blk, moved);
+                    }
+                    seeks(other, moved);
+                }
+                St::While(_, blk) | St::Repeat(blk, _) | St::For { body: blk, .. } | St::Count { body: blk, .. } | St::Save { body: blk, .. } => seeks(blk, moved),
+                _ => {}
+            }
+        }
+    }
+    for (_, body) in all_bodies(p) {
+        m_block(body, &mut |e: &mut Ex| match &mut e.k {
+            ExK::Load(pl) | ExK::Addr(pl) => fix(pl),
+            ExK::FlashAddr(t, off) => {
+                if let Some(&(t2, o)) = moved.get(t) {
+                    *t = t2;
+                    *off += o;
+                }
+            }
+            _ => {}
+        });
+        stmt_places(body, &mut |pl: &mut Place| fix(pl), &mut |_| {});
+        seeks(body, moved);
+    }
 }
 
 fn conv16(e: Ex) -> Ex {
@@ -3843,6 +4124,7 @@ fn optimize_core(p: &mut Program) {
         let mut changed = range_checks(p);
         changed |= propagate_params(p);
         changed |= specialize_literals(p);
+        changed |= specialize_const_arrays(p);
         changed |= propagate_ref_params(p);
         fold_all(p);
         changed |= const_result_calls(p);

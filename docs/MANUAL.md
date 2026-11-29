@@ -696,7 +696,10 @@ Const Tbl(4) As Byte = (10, 20, 30, 40)  ' lives in program memory
 * `Bit` and `Boolean` arrays that are only indexed are packed eight to a byte. Writing one through a
   run-time index is a read-modify-write: do not write other elements of the same array from an
   interrupt (the compiler turns interrupts off around the write).
-* Arrays are passed to routines as `ByRef` (written `p() As Byte`) or `ByRefConst`.
+* Arrays are passed to routines as `ByRef` (written `p() As Byte`) or `ByRefConst`. A `Const` array passed to a
+  `ByRefConst` parameter is read where it is, in program memory, when every call of that routine passes a `Const` array
+  and the routine only reads the parameter. Otherwise (a call with a RAM array, the parameter passed on to another
+  routine or its address taken, and in a `-O0` build) the table is copied to RAM at start-up, and costs its size in RAM.
 * `Clear(a)` zeroes an array; `a = b` copies same-sized arrays.
 * Not supported: `Const` arrays of Float, functions that return an array.
 
