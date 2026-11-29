@@ -765,9 +765,9 @@ fn specialize_literals(p: &mut Program) -> bool {
                 continue;
             }
             let f = p.flash.len();
-            // Not `__SLIT{f}`: `specialize_const_arrays` removes tables, so the count can repeat a name still in use.
+            // The first `__SLIT` name not taken yet.
             let asm = (0..).map(|n| format!("__SLIT{n}")).find(|a| p.flash.iter().all(|t| &t.asm != a)).unwrap();
-            p.flash.push(FlashObj { asm, bytes: table });
+            p.flash.push(FlashObj { asm, bytes: table, alias: None });
             m_block(&mut p.funcs[fi].body, &mut |e: &mut Ex| {
                 if let ExK::Load(pl) = &mut e.k
                     && matches!(pl.base, Base::Ptr(v) if v == pv)
@@ -815,7 +815,8 @@ fn specialize_literals(p: &mut Program) -> bool {
 /// A `ByRefConst` array parameter that every caller sets to a whole constant array (`Draw(Font)`) reads the table
 /// in program memory with `TBLRD` instead of its RAM copy (D48): the parameter becomes a Word offset into the table,
 /// and the start-up copy goes once nothing else passes that array by reference. When the callers pass different
-/// tables, the tables are moved into one (at most 64 KB), and every other use of them follows (`relocate_flash`).
+/// tables, they are copied into one (at most 64 KB) and become views of it (`FlashObj::alias`), so their other reads
+/// stay as they are.
 /// Only a parameter the routine reads in expressions: one passed on, stored through, used at statement level or
 /// whose address is taken keeps its RAM copy. Its `Bound` length (offset 2) stays as it is.
 fn specialize_const_arrays(p: &mut Program) -> bool {
@@ -827,8 +828,9 @@ fn specialize_const_arrays(p: &mut Program) -> bool {
     for (_, body) in all_bodies(p) {
         w_block(&mut all, body);
     }
-    // The table behind each RAM copy, as (table, offset): the source of its start-up copy (`flash_copy`). The offset
-    // is 0 until a merge below has moved the table into another one.
+    // The table behind each RAM copy, as (table, offset): the source of its start-up copy (`flash_copy`). A table
+    // merged before (on an earlier round) is a view: it is taken as its place in the merged table, so a later merge
+    // takes in that whole table instead of a second copy of its bytes.
     let mut table_of: HashMap<VarId, (usize, u32)> = HashMap::new();
     for s in &p.main.body {
         if let St::Copy { dst, src, bytes } = &s.st
@@ -837,7 +839,8 @@ fn specialize_const_arrays(p: &mut Program) -> bool {
             && p.vars[*v].name == "(constant array)"
             && p.vars[*v].bytes == *bytes
         {
-            table_of.insert(*v, (*f, src.off));
+            let (f, off) = p.flash[*f].alias.map_or((*f, src.off), |(m, o)| (m, o + src.off));
+            table_of.insert(*v, (f, off));
         }
     }
     if table_of.is_empty() {
@@ -949,40 +952,34 @@ fn specialize_const_arrays(p: &mut Program) -> bool {
             }
             p.funcs[fi].body = body;
             if tables.len() > 1 {
+                // The tables become views of the merged one: their own reads (direct ones, or through another
+                // routine's offset into a table merged before) stay as they are, with their own sizes.
                 let mut data: Vec<u8> = Vec::new();
-                let mut moved: HashMap<usize, (usize, u32)> = HashMap::new();
+                let mut at: HashMap<usize, u32> = HashMap::new();
                 for &t in &tables {
-                    moved.insert(t, (target, data.len() as u32));
-                    data.extend(std::mem::take(&mut p.flash[t].bytes));
+                    at.insert(t, data.len() as u32);
+                    data.extend_from_slice(&p.flash[t].bytes);
                 }
                 let asm = (0..).map(|n| format!("__CAT{n}")).find(|a| p.flash.iter().all(|f| &f.asm != a)).unwrap();
-                p.flash.push(FlashObj { asm, bytes: data });
-                relocate_flash(p, &moved);
-                for t in table_of.values_mut() {
-                    if let Some(&(t2, o)) = moved.get(&t.0) {
-                        *t = (t2, t.1 + o);
+                for f in &mut p.flash {
+                    // A view of a table merged now (a merged table merged again) moves on to the new one.
+                    let o = match f.alias {
+                        Some((u, s)) => at.get(&u).map(|&o| o + s),
+                        None => None,
+                    };
+                    if let Some(o) = o {
+                        f.alias = Some((target, o));
+                        f.asm = format!("{asm}+{o}");
                     }
                 }
-                // The emptied tables go (an empty one would be an empty `db`), and the ones after them move down.
-                let mut renum: HashMap<usize, (usize, u32)> = HashMap::new();
-                let mut next = 0;
-                for i in 0..p.flash.len() {
-                    if !moved.contains_key(&i) {
-                        if i != next {
-                            renum.insert(i, (next, 0));
-                        }
-                        next += 1;
-                    }
+                for (&t, &o) in &at {
+                    p.flash[t].alias = Some((target, o));
+                    p.flash[t].asm = if o == 0 { asm.clone() } else { format!("{asm}+{o}") };
                 }
-                let mut i = 0;
-                p.flash.retain(|_| {
-                    i += 1;
-                    !moved.contains_key(&(i - 1))
-                });
-                relocate_flash(p, &renum);
+                p.flash.push(FlashObj { asm, bytes: data, alias: None });
                 for t in table_of.values_mut() {
-                    if let Some(&(t2, _)) = renum.get(&t.0) {
-                        t.0 = t2;
+                    if let Some(&o) = at.get(&t.0) {
+                        *t = (target, t.1 + o);
                     }
                 }
             }
@@ -1042,53 +1039,6 @@ fn specialize_const_arrays(p: &mut Program) -> bool {
         p.main.body.retain(|s| copy_of(s).is_none_or(|v| rest.read.contains(&v) || rest.addr.contains(&v) || rest.written.contains(&v)));
     }
     changed
-}
-
-/// Moves constant tables into others: every place, address and seek of table `t` in `moved` names `(t2, o)`'s table
-/// `t2` instead, `o` bytes further on.
-fn relocate_flash(p: &mut Program, moved: &HashMap<usize, (usize, u32)>) {
-    let fix = |pl: &mut Place| {
-        if let Base::Flash(t) | Base::FlashNext(t) = &mut pl.base
-            && let Some(&(t2, o)) = moved.get(t)
-        {
-            *t = t2;
-            pl.off += o;
-        }
-    };
-    fn seeks(b: &mut [S], moved: &HashMap<usize, (usize, u32)>) {
-        for s in b {
-            match &mut s.st {
-                St::FlashSeek(t, n, _) => {
-                    if let Some(&(t2, o)) = moved.get(t) {
-                        *t = t2;
-                        *n = n.wrapping_add(o);
-                    }
-                }
-                St::If(arms, other) => {
-                    for (_, blk) in arms {
-                        seeks(blk, moved);
-                    }
-                    seeks(other, moved);
-                }
-                St::While(_, blk) | St::Repeat(blk, _) | St::For { body: blk, .. } | St::Count { body: blk, .. } | St::Save { body: blk, .. } => seeks(blk, moved),
-                _ => {}
-            }
-        }
-    }
-    for (_, body) in all_bodies(p) {
-        m_block(body, &mut |e: &mut Ex| match &mut e.k {
-            ExK::Load(pl) | ExK::Addr(pl) => fix(pl),
-            ExK::FlashAddr(t, off) => {
-                if let Some(&(t2, o)) = moved.get(t) {
-                    *t = t2;
-                    *off += o;
-                }
-            }
-            _ => {}
-        });
-        stmt_places(body, &mut |pl: &mut Place| fix(pl), &mut |_| {});
-        seeks(body, moved);
-    }
 }
 
 fn conv16(e: Ex) -> Ex {
@@ -4206,7 +4156,7 @@ fn pool_literals(p: &mut Program) {
         let pool = p.vars.len();
         p.vars.push(Var { asm: "__STRLITS".into(), name: "(string literals)".into(), ty: ty.clone(), bytes: total, kind: VarKind::Hidden, owner: None, init: None, by_ref: false, volatile: false });
         let f = p.flash.len();
-        p.flash.push(FlashObj { asm: "__STRLITS_F".into(), bytes: data });
+        p.flash.push(FlashObj { asm: "__STRLITS_F".into(), bytes: data, alias: None });
         let first = used[0].0;
         drop.extend(used.iter().map(|(i, _, _)| *i));
         drop.remove(&first);

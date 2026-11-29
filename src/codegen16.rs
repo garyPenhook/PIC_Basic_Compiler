@@ -274,10 +274,9 @@ fn run_pass<'p>(p: &'p Program, tgt: &'p Target, layout: Option<&'p Layout>, isr
         g.items.push(Item::Data(bytes));
     }
     // Constant tables: one `retlw` per byte, so FSR reads see the byte in the low 8 bits of the word.
-    for (i, f) in p.flash.iter().enumerate() {
+    for f in p.flash.iter().filter(|f| f.alias.is_none()) {
         g.items.push(Item::Label(f.asm.clone()));
         g.items.push(Item::Data(f.bytes.clone()));
-        let _ = i;
     }
     let items = std::mem::take(&mut g.items);
     (g, items)

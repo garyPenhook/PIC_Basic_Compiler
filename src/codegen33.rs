@@ -193,7 +193,9 @@ impl<'p> G<'p> {
                     self.i("add W0,W3,W3");
                 }
                 self.add_imm(3, pl.off);
-                Acc::Prog { even: pl.off.is_multiple_of(2) }
+                // A view of a merged table (`FlashObj::alias`) starts its own offset into that table.
+                let at = self.p.flash[*t].alias.map_or(0, |(_, o)| o);
+                Acc::Prog { even: (at + pl.off).is_multiple_of(2) }
             }
             Base::FlashNext(_) => {
                 self.err("internal: a table read through the table pointer used as a place");
@@ -2069,7 +2071,7 @@ fn generate_with(p: &Program, tgt: &Target, want_tblp: bool) -> (Generated, bool
             data.push(format!("        .word 0x{:02X}{:02X}", hi, pair[0]));
         }
     };
-    for t in &p.flash {
+    for t in p.flash.iter().filter(|t| t.alias.is_none()) {
         words_of(&t.asm, &t.bytes, false, &mut data);
     }
     let lits = g.lits.clone();

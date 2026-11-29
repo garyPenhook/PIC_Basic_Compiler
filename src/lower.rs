@@ -616,7 +616,7 @@ impl<'a> Lowerer<'a> {
             }
         }
         let asm = self.unique(format!("__CA{}", self.flash.len()));
-        self.flash.push(FlashObj { asm, bytes });
+        self.flash.push(FlashObj { asm, bytes, alias: None });
         self.flash.len() - 1
     }
 

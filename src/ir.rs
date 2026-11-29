@@ -63,6 +63,11 @@ pub enum Base {
 pub struct FlashObj {
     pub asm: String,
     pub bytes: Vec<u8>,
+    /// A table merged into another (`specialize_const_arrays`, a `__CAT<n>`): its bytes lie in table `.0` from
+    /// byte `.1` on, `asm` is that table's label (plus `.1` when that is not 0), and it is not emitted itself. `bytes` stays as it was,
+    /// so its own reads keep its size: the PIC18 short TBLPTR path for a table of at most 256 bytes still applies
+    /// to them, while reads through the merged table go by the size of the whole.
+    pub alias: Option<(usize, u32)>,
 }
 
 /// A scalar storage place: `bytes` bytes starting `off` bytes into `base`, or a single bit of
