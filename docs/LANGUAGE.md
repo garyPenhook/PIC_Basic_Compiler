@@ -487,7 +487,8 @@ End Asm
 The block is pic-as syntax, passed through unchanged. The compiler treats it as clobbering
 `WREG`, `STATUS` and `BSR` unless the block declares otherwise (`Asm Preserves(W, STATUS, BSR)`),
 and will not move its own code across it. Variables are referenced by their emitted symbol
-names (documented in `ABI.md`). (SF/NEW)
+names (documented in `ABI.md`). `Asm` starts a line or follows a `:`; the lines up to `End Asm` are raw, and the
+preprocessor does not read a `#` line among them. (SF/NEW)
 
 The compiler scratch registers `__A0`..`__D3` (accumulator and operand registers, nothing is live in
 them across a call) are defined when a block names them, and so is a routine the block names in a

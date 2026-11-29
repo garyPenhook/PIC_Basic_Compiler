@@ -10,7 +10,7 @@ and for 6 us (it must read 1). Exit status 1 when a case fails. Needs a built `b
 import os, re, subprocess, sys, tempfile
 
 here = os.path.dirname(os.path.abspath(__file__))
-basil = os.path.join(here, "../target/release/basil")
+basil = os.environ.get("BASIL") or os.path.join(here, "../target/release/basil")
 sim = os.path.join(here, "../../picsim/target/release/basil-sim")
 # (device, clock MHz, port, bit of the port, pin number)
 cases = [
@@ -147,7 +147,7 @@ for ser in ([1, 2, 3, 4, 5, 6], [1, 2, 3, 4, 5, 0x46], [9, 2, 3, 4, 5, 6]):
     roms.append(r + [crc8(r)])
 def bits(r):
     return [(r[i // 8] >> (i % 8)) & 1 for i in range(64)]
-expect = sorted(roms, key=bits)
+expect = sorted([list(r) for r in roms], key=bits)
 
 def slaves(edges, cyc_us):
     """The stimulus points the slaves would give for the master slots seen in `edges`. A slot not seen yet is placed
@@ -188,7 +188,9 @@ def slaves(edges, cyc_us):
     pts = sorted(set(pts), key=lambda t: (t[1], t[0]))
     return pts
 
-for dev, clk, port, bit, pin in [("18F27Q10", 64, "B", 1, 9)]:
+def search(dev, clk, port, bit, pin, body, dumps):
+    """Compiles `body` (after `OwInit`) and plays the slaves of `roms` against it; the simulator's output with `dumps`,
+    the number of passes, or None and the compiler's errors."""
     work = tempfile.mkdtemp(prefix="owsearch-")
     bas = os.path.join(work, "ows.bas")
     open(bas, "w").write(f"""Program Ows
@@ -202,21 +204,11 @@ Dim i As Byte
 Dim found(32) As Byte
 ok = OwInit({pin})
 n = 0
-ok = OwSearchFirst()
-While ok And n < 4
-    For i = 0 To 7
-        found(n * 8 + i) = OwRom(i)
-    Next
-    Inc(n)
-    ok = OwSearchNext()
-Wend
-""")
+""" + body)
     r = subprocess.run([basil, "--keep-vars", bas], capture_output=True, text=True)
     hexf, asmf = os.path.join(work, "ows.hex"), os.path.join(work, "ows.S")
     if r.returncode:
-        print(f"FAIL {dev} search: compile\n{r.stderr}")
-        fails += 1
-        continue
+        return None, r.stderr
     cyc_us = clk / 4.0
     pts = [(1, 0)]
     for it in range(60):
@@ -230,15 +222,70 @@ Wend
         for lvl, at in pts:
             f.write(f'[[pin]]\nport = "{port}"\nbit = {bit}\nlevel = {lvl}\nat = {at}\n\n')
     o = subprocess.run([sim, hexf, "--device", dev, "--asm", asmf, "--stim", stim, "--max-cycles", str(int(cyc_us * 1000 * 60)),
-                        "--dump", "OWS_N,OWS_FOUND:32"], capture_output=True, text=True).stdout
-    n = re.search(r"OWS_N\S*\s*[=:]?\s*(?:0x)?([0-9A-Fa-f]+)", o)
+                        "--dump", dumps], capture_output=True, text=True).stdout
+    return o, it + 1
+
+def found(o, k):
     fm = re.search(r"OWS_FOUND[^(]*\(((?:[0-9A-Fa-f]{2}\s*)+)\)", o)
-    got = None
-    if fm:
-        raw = [int(x, 16) for x in fm.group(1).split()]
-        got = [raw[i * 8:i * 8 + 8] for i in range(3)]
-    ok = bool(n) and int(n.group(1), 16) == 3 and got == expect
+    if not fm:
+        return None
+    raw = [int(x, 16) for x in fm.group(1).split()]
+    return [raw[i * 8:i * 8 + 8] for i in range(k)]
+
+def byte(o, name):
+    m = re.search(name + r"\S*\s*[=:]?\s*(?:0x)?([0-9A-Fa-f]+)", o)
+    return int(m.group(1), 16) if m else None
+
+for dev, clk, port, bit, pin in [("18F27Q10", 64, "B", 1, 9)]:
+    o, it = search(dev, clk, port, bit, pin, """ok = OwSearchFirst()
+While ok And n < 4
+    For i = 0 To 7
+        found(n * 8 + i) = OwRom(i)
+    Next
+    Inc(n)
+    ok = OwSearchNext()
+Wend
+""", "OWS_N,OWS_FOUND:32")
+    if o is None:
+        print(f"FAIL {dev} search: compile\n{it}")
+        fails += 1
+        continue
+    got, n = found(o, 3), byte(o, "OWS_N")
+    ok = n == 3 and got == expect
     if not ok:
         fails += 1
-    print(f"{'ok  ' if ok else 'FAIL'} {dev} {clk} MHz: ROM search of 3 slaves ({it + 1} passes): {'found all three in order' if ok else f'n={n.group(1) if n else None} got={got} dump={o.strip()[-300:]}'}")
+    print(f"{'ok  ' if ok else 'FAIL'} {dev} {clk} MHz: ROM search of 3 slaves ({it} passes): {'found all three in order' if ok else f'n={n} got={got} dump={o.strip()[-300:]}'}")
+
+    # The middle device answers with a damaged code (its CRC byte is off by one bit): the search reports it, and the
+    # next call goes on past it to the third, so a device that always answers badly cannot stop the search. n counts
+    # the True results in bits: 1, 0, 4.
+    good = [list(r) for r in roms]
+    roms[1] = list(roms[1])
+    roms[1][7] ^= 1
+    o, it = search(dev, clk, port, bit, pin, """If OwSearchFirst() Then
+    n = n Or 1
+End If
+For i = 0 To 7
+    found(i) = OwRom(i)
+Next
+If OwSearchNext() Then
+    n = n Or 2
+End If
+If OwSearchNext() Then
+    n = n Or 4
+End If
+For i = 0 To 7
+    found(8 + i) = OwRom(i)
+Next
+""", "OWS_N,OWS_FOUND:16")
+    roms[:] = good
+    if o is None:
+        print(f"FAIL {dev} damaged search: compile\n{it}")
+        fails += 1
+        continue
+    got, n = found(o, 2), byte(o, "OWS_N")
+    ok = n == 5 and got == [expect[0], expect[2]]
+    if not ok:
+        fails += 1
+    print(f"{'ok  ' if ok else 'FAIL'} {dev} {clk} MHz: damaged code ({it} passes): {'reported, then passed over' if ok else f'n={n} got={got} dump={o.strip()[-300:]}'}")
 sys.exit(1 if fails else 0)

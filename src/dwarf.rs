@@ -153,7 +153,7 @@ impl Types<'_> {
                 let c = self.base_type("Char", 1, ENC_UCHAR);
                 self.array(c, n + 1, format!("String({n})"))
             }
-            Ty::Array(e, n) if *n > 0 && bytes % n == 0 => {
+            Ty::Array(e, n) if *n > 0 && bytes.is_multiple_of(*n) => {
                 let el = self.of(e, bytes / n);
                 self.array(el, *n, format!("@{el}x{n}"))
             }

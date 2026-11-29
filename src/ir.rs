@@ -86,6 +86,10 @@ impl Place {
     pub fn indirect(&self) -> bool {
         self.idx.is_some() || matches!(self.base, Base::Ptr(_) | Base::Flash(_) | Base::FlashNext(_))
     }
+    /// The run-time expressions that select the place: the element index and the bit index.
+    pub fn sel(&self) -> impl Iterator<Item = &Ex> {
+        self.idx.iter().chain(self.dbit.iter()).map(|b| &**b)
+    }
     /// A single bit of a byte, fixed or chosen at run time.
     pub fn is_bit(&self) -> bool {
         self.bit.is_some() || self.dbit.is_some()
@@ -235,7 +239,7 @@ impl Ex {
         match &self.k {
             ExK::Call(..) => true,
             ExK::Const(_) | ExK::FuncAddr(_) | ExK::FlashAddr(..) => false,
-            ExK::Load(p) | ExK::Addr(p) => p.idx.as_ref().is_some_and(|i| i.has_call()),
+            ExK::Load(p) | ExK::Addr(p) => p.sel().any(|i| i.has_call()),
             ExK::Neg(x) | ExK::Com(x) | ExK::Conv(x) | ExK::NotB(x) | ExK::Abs(x) => x.has_call(),
             ExK::Bin(_, a, b) | ExK::Cmp(_, a, b) | ExK::AndAlso(a, b) | ExK::OrElse(a, b) => a.has_call() || b.has_call(),
             ExK::StrEq(a, b) => a.has_call() || b.has_call(),
@@ -246,7 +250,7 @@ impl Ex {
     pub fn uses_fsr(&self) -> bool {
         match &self.k {
             ExK::Const(_) | ExK::FuncAddr(_) | ExK::FlashAddr(..) | ExK::Call(..) => false,
-            ExK::Load(p) | ExK::Addr(p) => p.indirect() || p.idx.as_ref().is_some_and(|i| i.uses_fsr()),
+            ExK::Load(p) | ExK::Addr(p) => p.indirect() || p.sel().any(|i| i.uses_fsr()),
             ExK::Neg(x) | ExK::Com(x) | ExK::Conv(x) | ExK::NotB(x) | ExK::Abs(x) => x.uses_fsr(),
             ExK::Bin(_, a, b) | ExK::Cmp(_, a, b) | ExK::AndAlso(a, b) | ExK::OrElse(a, b) => a.uses_fsr() || b.uses_fsr(),
             ExK::StrEq(..) => true,
@@ -263,10 +267,10 @@ impl Ex {
 impl StrSrc {
     pub fn has_call(&self) -> bool {
         match self {
-            StrSrc::Ram(p) => p.idx.as_ref().is_some_and(|i| i.has_call()),
+            StrSrc::Ram(p) => p.sel().any(|i| i.has_call()),
             StrSrc::Lit(_) => false,
             StrSrc::Char(e) => e.has_call(),
-            StrSrc::Cat { tmp, parts } => tmp.idx.as_ref().is_some_and(|i| i.has_call()) || parts.iter().any(|p| p.has_call()),
+            StrSrc::Cat { tmp, parts } => tmp.sel().any(|i| i.has_call()) || parts.iter().any(|p| p.has_call()),
         }
     }
 }
@@ -509,7 +513,7 @@ impl Place {
         matches!(self.base, Base::Var(i) | Base::Ptr(i) if i == v)
     }
     fn touches(&self, v: VarId, reads: bool) -> bool {
-        self.is_var(v) || self.idx.as_ref().is_some_and(|i| i.touches(v, reads))
+        self.is_var(v) || self.sel().any(|i| i.touches(v, reads))
     }
 }
 
@@ -519,7 +523,7 @@ impl Ex {
     pub fn touches(&self, v: VarId, reads: bool) -> bool {
         match &self.k {
             ExK::Const(_) | ExK::FuncAddr(_) | ExK::FlashAddr(..) => false,
-            ExK::Load(p) => (reads && p.is_var(v)) || p.idx.as_ref().is_some_and(|i| i.touches(v, reads)),
+            ExK::Load(p) => (reads && p.is_var(v)) || p.sel().any(|i| i.touches(v, reads)),
             ExK::Addr(p) => p.touches(v, reads),
             ExK::Neg(x) | ExK::Com(x) | ExK::Conv(x) | ExK::NotB(x) | ExK::Abs(x) => x.touches(v, reads),
             ExK::Bin(_, a, b) | ExK::Cmp(_, a, b) | ExK::AndAlso(a, b) | ExK::OrElse(a, b) => a.touches(v, reads) || b.touches(v, reads),
@@ -532,7 +536,7 @@ impl Ex {
 impl StrSrc {
     fn touches(&self, v: VarId, reads: bool) -> bool {
         match self {
-            StrSrc::Ram(p) => (reads && p.is_var(v)) || p.idx.as_ref().is_some_and(|i| i.touches(v, reads)),
+            StrSrc::Ram(p) => (reads && p.is_var(v)) || p.sel().any(|i| i.touches(v, reads)),
             StrSrc::Lit(_) => false,
             StrSrc::Char(e) => e.touches(v, reads),
             StrSrc::Cat { tmp, parts } => tmp.is_var(v) || parts.iter().any(|p| p.touches(v, reads)),
@@ -560,7 +564,7 @@ pub fn blocks_count_loop(body: &[S], var: VarId, calls: bool, reads: bool) -> bo
         St::For { var: p, from, limit, body, .. } => p.touches(var, true) || ex(from) || ex(limit) || sub(body),
         St::Count { counter, body, step, .. } => counter.touches(var, true) || step.as_ref().is_some_and(|(p, _)| p.touches(var, true)) || sub(body),
         St::Asm(_) => true,
-        St::Save { items, body, .. } => items.iter().any(|i| *i == SaveIt::Var(var)) || sub(body),
+        St::Save { items, body, .. } => items.contains(&SaveIt::Var(var)) || sub(body),
         // A jump out leaves `var` unset when it is only assigned after the loop.
         St::Break | St::Return | St::Goto(_) | St::GoSub(_) | St::SubRet | St::Label(_) | St::Halt => reads,
         St::Continue | St::Int { .. } => false,
@@ -594,7 +598,7 @@ pub fn mentions(body: &[S], var: VarId) -> bool {
         St::For { var: p, from, limit, body, .. } => p.touches(var, true) || ex(from) || ex(limit) || mentions(body, var),
         St::Count { counter, body, step, .. } => counter.touches(var, true) || step.as_ref().is_some_and(|(p, _)| p.touches(var, true)) || mentions(body, var),
         St::Asm(_) => true,
-        St::Save { items, body, .. } => items.iter().any(|i| *i == SaveIt::Var(var)) || mentions(body, var),
+        St::Save { items, body, .. } => items.contains(&SaveIt::Var(var)) || mentions(body, var),
         St::DelayUs(e) | St::DelayMs(e) => ex(e),
         St::Break | St::Continue | St::Return | St::Goto(_) | St::GoSub(_) | St::SubRet | St::Label(_) | St::Halt | St::Int { .. } => false,
         St::FlashSeek(_, _, e) => e.as_ref().is_some_and(ex),
@@ -797,7 +801,7 @@ pub fn indirect_sfr(name: &str) -> bool {
 /// Whether evaluating `e` reads memory through a pointer: a `ByRef` parameter or an indirect-access register (an
 /// array element is a known object and does not count).
 pub fn reads_through_pointer(e: &Ex) -> bool {
-    let place = |p: &Place| matches!(&p.base, Base::Ptr(_)) || matches!(&p.base, Base::Abs { name, .. } if indirect_sfr(name)) || p.idx.as_ref().is_some_and(|i| reads_through_pointer(i));
+    let place = |p: &Place| matches!(&p.base, Base::Ptr(_)) || matches!(&p.base, Base::Abs { name, .. } if indirect_sfr(name)) || p.sel().any(reads_through_pointer);
     match &e.k {
         ExK::Const(_) | ExK::FuncAddr(_) | ExK::FlashAddr(..) => false,
         ExK::Load(p) | ExK::Addr(p) => place(p),
@@ -896,7 +900,7 @@ fn rbw_block(body: &[S], var: VarId, bytes: u32, after_exit: bool, set: &mut boo
     for s in body {
         match &s.st {
             St::Assign(p, e) => {
-                if ex(e, *set) || p.idx.as_ref().is_some_and(|i| ex(i, *set)) {
+                if ex(e, *set) || p.sel().any(|i| ex(i, *set)) {
                     return true;
                 }
                 if whole_of(p, var, bytes) {
@@ -1015,7 +1019,7 @@ fn rbw_block(body: &[S], var: VarId, bytes: u32, after_exit: bool, set: &mut boo
             }
             St::Asm(_) => return true,
             St::Save { items, body, .. } => {
-                if items.iter().any(|i| *i == SaveIt::Var(var)) {
+                if items.contains(&SaveIt::Var(var)) {
                     return true;
                 }
                 if rbw_block(body, var, bytes, after_exit, set) {
@@ -1050,7 +1054,7 @@ pub fn reread_safe(vars: &[Var], e: &Ex) -> bool {
         ExK::Const(_) | ExK::FuncAddr(_) | ExK::FlashAddr(..) => true,
         ExK::Call(..) | ExK::StrEq(..) => false,
         ExK::Load(p) => place_ok(p),
-        ExK::Addr(p) => p.idx.as_ref().is_none_or(|i| reread_safe(vars, i)),
+        ExK::Addr(p) => p.sel().all(|i| reread_safe(vars, i)),
         ExK::Neg(x) | ExK::Com(x) | ExK::Conv(x) | ExK::NotB(x) | ExK::Abs(x) => reread_safe(vars, x),
         ExK::Bin(_, a, b) | ExK::Cmp(_, a, b) | ExK::AndAlso(a, b) | ExK::OrElse(a, b) => reread_safe(vars, a) && reread_safe(vars, b),
     }

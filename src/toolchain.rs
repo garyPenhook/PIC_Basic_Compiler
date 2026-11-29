@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 /// The user's home folder: `HOME`, else `USERPROFILE` (Windows).
 pub fn home_dir() -> Option<PathBuf> {
-    ["HOME", "USERPROFILE"].iter().filter_map(|v| std::env::var_os(v)).find(|v| !v.is_empty()).map(PathBuf::from)
+    ["HOME", "USERPROFILE"].iter().filter_map(std::env::var_os).find(|v| !v.is_empty()).map(PathBuf::from)
 }
 
 /// The numbers in a folder name, so `v2.46` sorts after `v2.5` (a plain string sort puts it before).

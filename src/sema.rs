@@ -1131,7 +1131,7 @@ impl<'p, 'd> Sema<'p, 'd> {
                 };
                 let n = match &it.size {
                     Some(sz) => match self.const_int(sz) {
-                        Some(n) if n >= 1 && n <= 65535 => n as u32,
+                        Some(n) if (1..=65535).contains(&n) => n as u32,
                         Some(_) => {
                             self.diags.error("E-CONST", sz.span, "array size must be 1 to 65535");
                             return;

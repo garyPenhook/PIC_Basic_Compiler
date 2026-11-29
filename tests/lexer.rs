@@ -13,6 +13,7 @@ fn strip(mut v: Vec<Tok>) -> Vec<Tok> {
 }
 
 #[test]
+#[allow(clippy::approx_constant)] // 3.14 is the literal being lexed, not PI
 fn numbers() {
     let (t, d) = toks("100 $FF %1010 3.14 1.0e3 2.5E-2 #65 #$41");
     assert!(!d.has_errors());
@@ -58,6 +59,21 @@ fn asm_body_is_raw() {
     let raw = t.iter().find_map(|t| if let Tok::RawAsm(l) = t { Some(l.clone()) } else { None }).expect("raw asm token");
     assert_eq!(raw, vec!["  movlw 0x55 ; 'x (* not a comment", "  bra $-2"]);
     assert!(t.contains(&Tok::Kw("end")));
+}
+
+#[test]
+fn asm_after_a_colon_or_a_comment_is_raw() {
+    for src in ["x = 1 : Asm\n  #notadirective\nEnd Asm\n", "{ note } Asm\n  #notadirective\nEnd Asm\n", "Asm (* closed *)\n  #notadirective\nEnd Asm\n"] {
+        let (t, d) = toks(src);
+        assert!(!d.has_errors(), "{src:?}");
+        let raw = t.iter().find_map(|t| if let Tok::RawAsm(l) = t { Some(l.clone()) } else { None }).expect("raw asm token");
+        assert_eq!(raw, vec!["  #notadirective"], "{src:?}");
+    }
+    // a block comment left open on the `Asm` line is refused
+    for src in ["Asm { note\n}\n  nop\nEnd Asm\n", "x = 1 : Asm (* note\n*)\n  nop\nEnd Asm\n"] {
+        let (_, d) = toks(src);
+        assert!(d.has_code("E-LEX"), "{src:?}");
+    }
 }
 
 #[test]

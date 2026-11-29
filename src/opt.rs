@@ -2331,7 +2331,7 @@ pub fn coalesce_copies(p: &Program, _tgt: &crate::codegen::Target) -> Option<Pro
             }
         }
         fn stmt(&mut self, s: &S) {
-            if let St::Save { items, .. } = &s.st && items.iter().any(|i| *i == SaveIt::Var(self.0)) {
+            if let St::Save { items, .. } = &s.st && items.contains(&SaveIt::Var(self.0)) {
                 self.1 += 1;
             }
         }
@@ -3187,11 +3187,10 @@ impl Visit for Shape {
     fn stmt(&mut self, s: &S) {
         match &s.st {
             St::Save { .. } => self.save = true,
-            St::Label(l) | St::Goto(l) | St::GoSub(l) => {
-                if !self.labels.contains(l) {
+            St::Label(l) | St::Goto(l) | St::GoSub(l)
+                if !self.labels.contains(l) => {
                     self.labels.push(*l);
                 }
-            }
             _ => {}
         }
     }
@@ -3400,8 +3399,8 @@ fn specialize_func(p: &mut Program, f: FuncId, mask: u32, tried: Option<&mut Has
     if calls_reach(p, f, f) {
         return false;
     }
-    // One copy per group.
-    let first_copy = p.funcs.len();
+    // One copy per group. A bail-out below takes back every routine, variable and label the copies added.
+    let (first_copy, first_var, first_label) = (p.funcs.len(), p.vars.len(), p.label_names.len());
     let mut copies: Vec<(Vec<(usize, u32)>, FuncId, HashMap<VarId, VarId>)> = Vec::new();
     for (key, _) in &count {
         let nf = p.funcs.len();
@@ -3472,6 +3471,8 @@ fn specialize_func(p: &mut Program, f: FuncId, mask: u32, tried: Option<&mut Has
         let stale = |v: &VarId| vmap.contains_key(v);
         if seen.read.iter().chain(&seen.written).chain(&seen.raw).chain(&seen.addr).chain(&seen.ptr_stmt).chain(&seen.ptr_written).any(stale) {
             p.funcs.truncate(first_copy);
+            p.vars.truncate(first_var);
+            p.label_names.truncate(first_label);
             return false;
         }
         copies.push((key.clone(), nf, vmap));

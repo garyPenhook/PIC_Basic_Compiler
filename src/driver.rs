@@ -11,7 +11,7 @@ use std::process::Command;
 /// p.56). PIC16 parts have no IPEN.
 fn ipen_of(dev: &Device) -> Option<(String, u8)> {
     // By register name only: other registers have an IPEN field too (the PIC18-Q41's ADCON1.IPEN is the ADC's inverted precharge).
-    let field = |reg: &str| dev.sfr.iter().find(|s| s.name == reg).and_then(|s| s.fields.iter().find(|f| f.name == "IPEN").map(|f| f.pos as u8));
+    let field = |reg: &str| dev.sfr.iter().find(|s| s.name == reg).and_then(|s| s.fields.iter().find(|f| f.name == "IPEN").map(|f| f.pos));
     if dev.device.family != "pic18" || field("INTCON").is_some() || field("INTCON0").is_some() {
         return None;
     }

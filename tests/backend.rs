@@ -972,6 +972,24 @@ fn i2c_hardware_driver_in_simulator() {
     }
 }
 
+/// The `onewire` module in basil-sim (`scripts/test_onewire.py`): the slot timing on four parts, and a ROM search against
+/// three simulated slaves, also with one whose code is damaged (the search reports it and goes on past it). Opt-in like
+/// the other simulator tests: `BASIL_SIM=1` (or `BASIL_MDB=1`).
+#[test]
+fn onewire_in_simulator() {
+    if std::env::var("BASIL_SIM").is_err() && std::env::var("BASIL_MDB").is_err() {
+        eprintln!("set BASIL_SIM=1 (or BASIL_MDB=1) to run the 1-Wire simulator test");
+        return;
+    }
+    if !root().join("../picsim/target/release/basil-sim").exists() {
+        eprintln!("the 1-Wire simulator test needs picsim's basil-sim built (../picsim/target/release/basil-sim)");
+        return;
+    }
+    let r = Command::new("python3").arg(root().join("scripts/test_onewire.py")).arg("--search").env("BASIL", basil()).output().unwrap();
+    let text = String::from_utf8_lossy(&r.stdout).into_owned() + &String::from_utf8_lossy(&r.stderr);
+    assert!(r.status.success(), "{text}");
+}
+
 /// Editor debugging: `scripts/test_dap.py` builds a small program with `-g -O0` and drives picsim's `basil-sim-dap` over the Debug
 /// Adapter Protocol on a PIC18 and a PIC16 part (breakpoint on a BASIC line, call stack, globals and parameters by name and type,
 /// continue / next). Opt-in like the other simulator tests: `BASIL_SIM=1` (or `BASIL_MDB=1`), with `basil-sim-dap` built in
@@ -1734,7 +1752,8 @@ fn p180_parts_build() {
 #[test]
 fn p180_unported_modules_stop() {
     let out = scratch("p180err");
-    for m in ["dma"] {
+    {
+        let m = "dma";
         let f = out.join(format!("e_{m}.bas"));
         std::fs::write(&f, format!("Program E\nDevice = 16F18056\nClock = 32\nConfig FEXTOSC = OFF, RSTOSC = HFINTOSC_32MHz, WDTE = OFF, LVP = ON\nInclude \"{m}\"\nDim x As Byte\nx = 1\n")).unwrap();
         let r = Command::new(basil()).arg(&f).arg("-o").arg(out.join("x.hex")).output().unwrap();

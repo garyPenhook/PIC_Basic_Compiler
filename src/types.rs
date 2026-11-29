@@ -159,7 +159,7 @@ pub fn narrowest(v: i128) -> Ty {
 /// Smallest width (8, 16, 32) at which `v` fits as a signed value, or None when it does not fit
 /// 32 bits.
 pub fn signed_width_for(v: i128) -> Option<u8> {
-    [8u8, 16, 32].into_iter().find(|w| v >= -(1i128 << (w - 1)) && v <= (1i128 << (w - 1)) - 1)
+    [8u8, 16, 32].into_iter().find(|w| v >= -(1i128 << (w - 1)) && v < (1i128 << (w - 1)))
 }
 
 /// Smallest width at which `v` fits as an unsigned value.

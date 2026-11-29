@@ -233,7 +233,7 @@ impl Loader<'_> {
             }
         }
         self.loading.remove(&canon);
-        proj.units.push(LoadedUnit { unit, path: path.to_path_buf(), includes: includes.iter().map(|&i| i).collect() });
+        proj.units.push(LoadedUnit { unit, path: path.to_path_buf(), includes: includes.to_vec() });
         let idx = proj.units.len() - 1;
         // Included indices were assigned before this unit was pushed, so they stay valid.
         self.by_path.insert(canon, idx);

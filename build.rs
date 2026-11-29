@@ -35,7 +35,11 @@ fn main() {
         for name in files(&format!("{root}/{dir}"), ext, skip) {
             let path = format!("{root}/{dir}/{name}");
             println!("cargo:rerun-if-changed={dir}/{name}");
-            for b in dir.bytes().chain(name.bytes()).chain(std::fs::read(&path).unwrap()) {
+            // Each field is delimited (a zero byte after the directory and the name, the length before the content), so
+            // moving bytes from one file's name or content to the next cannot give the same hash.
+            let data = std::fs::read(&path).unwrap();
+            let fields = dir.bytes().chain([0]).chain(name.bytes()).chain([0]).chain((data.len() as u64).to_le_bytes());
+            for b in fields.chain(data) {
                 hash = (hash ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
             }
             writeln!(out, "    ({name:?}, include_str!({path:?})),").unwrap();

@@ -193,7 +193,7 @@ impl<'p> G<'p> {
                     self.i("add W0,W3,W3");
                 }
                 self.add_imm(3, pl.off);
-                Acc::Prog { even: pl.off % 2 == 0 }
+                Acc::Prog { even: pl.off.is_multiple_of(2) }
             }
             Base::FlashNext(_) => {
                 self.err("internal: a table read through the table pointer used as a place");
@@ -267,8 +267,8 @@ impl<'p> G<'p> {
     /// Whether a word access at `acc + k` is on an even address.
     fn even(acc: Acc, k: u32) -> bool {
         match acc {
-            Acc::Direct(a) => (a + k) % 2 == 0,
-            Acc::Reg { even } | Acc::Prog { even } => even && k % 2 == 0,
+            Acc::Direct(a) => (a + k).is_multiple_of(2),
+            Acc::Reg { even } | Acc::Prog { even } => even && k.is_multiple_of(2),
         }
     }
     fn ld_word(&mut self, acc: Acc, k: u32, r: u8) {
@@ -305,24 +305,22 @@ impl<'p> G<'p> {
     fn rd(&mut self, acc: Acc, n: u32, r: u8) {
         if let Acc::Prog { even } = acc {
             // Read in order, each read stepping the pointer over what it took.
-            let inc = |more: bool, w: bool| if more { "++" } else if w { "" } else { "" };
             match n {
                 1 => self.i(format!("tblrdl.b [W3],{}", reg(r))),
                 2 if even => self.i(format!("tblrdl [W3],{}", reg(r))),
                 4 if even => {
-                    self.i(format!("tblrdl [W3{}],{}", inc(true, true), reg(r)));
+                    self.i(format!("tblrdl [W3++],{}", reg(r)));
                     self.i(format!("tblrdl [W3],{}", reg(r + 1)));
                 }
                 3 if even => {
-                    self.i(format!("tblrdl [W3{}],{}", inc(true, true), reg(r)));
+                    self.i(format!("tblrdl [W3++],{}", reg(r)));
                     self.i(format!("tblrdl.b [W3],{}", reg(r + 1)));
                     self.i(format!("ze {0},{0}", reg(r + 1)));
                 }
                 _ => {
                     // Odd address: byte by byte.
                     for w in 0..n.div_ceil(2) {
-                        let dst = r + w as u8;
-                        let t = if w == 0 { dst } else { dst };
+                        let t = r + w as u8;
                         self.i(format!("tblrdl.b [W3++],{}", reg(t)));
                         if n > 2 * w + 1 {
                             self.i(format!("ze {0},{0}", reg(t)));

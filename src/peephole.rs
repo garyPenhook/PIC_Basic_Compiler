@@ -4548,7 +4548,7 @@ fn movlb_flow(items: &mut Vec<Item>, outside: Option<&Vec<String>>) -> bool {
             if let Some(k) = edge {
                 push(&mut inb, k, s, &mut changed);
             }
-            if falls && i + 1 <= n {
+            if falls && i < n {
                 push(&mut inb, i + 1, out, &mut changed);
                 if let Some(nx) = into {
                     let b = exit[*nx];
@@ -4714,7 +4714,7 @@ fn w_holds(items: &[Item], at: usize, sym: &str) -> bool {
                 if mn == "movf" && first == sym && ops.get(1).is_some_and(|d| matches!(*d, "w" | "0")) {
                     return true;
                 }
-                if !keeps_w(t) || ops.iter().any(|o| *o == sym) || is_skip(t) {
+                if !keeps_w(t) || ops.contains(&sym) || is_skip(t) {
                     return false;
                 }
             }
@@ -4748,19 +4748,16 @@ fn pass_w_return(items: &mut Vec<Item>, env: &Env) -> bool {
             match &items[k] {
                 Item::Raw(_) | Item::Data(_) | Item::Org(_) | Item::SkipBr(..) => ok = false,
                 Item::Br(_, l) if !local_label(l) => ok = false,
-                Item::Ins(t) => match parse(t) {
-                    Some((m, ops)) => match m.as_str() {
-                        "return" if ops.is_empty() => {
-                            if keep[k] {
-                                ok = false;
-                            }
-                            returns.push(k);
+                Item::Ins(t) => if let Some((m, ops)) = parse(t) { match m.as_str() {
+                    "return" if ops.is_empty() => {
+                        if keep[k] {
+                            ok = false;
                         }
-                        "return" | "retfie" | "retlw" | "goto" | "reset" | "bra" => ok = false,
-                        _ => {}
-                    },
-                    None => {}
-                },
+                        returns.push(k);
+                    }
+                    "return" | "retfie" | "retlw" | "goto" | "reset" | "bra" => ok = false,
+                    _ => {}
+                } },
                 _ => {}
             }
         }
@@ -5725,7 +5722,7 @@ fn pass_overwritten_store(items: &mut Vec<Item>, env: &Env) -> bool {
         // A start-up clear spells its byte as an absolute address; with no handler to see it, it is the variable's own byte.
         let abs = |t: &str| -> Option<String> {
             let (m, o) = parse(t)?;
-            (env.zero_abs && m == "clrf" && !o.is_empty()).then(|| abs_var(env, &o[0])).flatten()
+            (env.zero_abs && m == "clrf" && !o.is_empty()).then(|| abs_var(env, o[0])).flatten()
         };
         let Some(sym) = pure_store_target(t, env).or_else(|| abs(t)) else { continue };
         let Some(e0) = effect(t) else { continue };
@@ -6684,7 +6681,7 @@ fn pass_div_share(items: &mut Vec<Item>, env: &Env) -> bool {
 }
 
 fn kind(t: &str) -> Option<&str> {
-    t.trim_start().split_whitespace().next()
+    t.split_whitespace().next()
 }
 
 /// For an image that ends below 64 KB every code or table address has a zero upper byte, so setting `TBLPTRU` (or a

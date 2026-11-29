@@ -1901,7 +1901,7 @@ impl<'a> Lowerer<'a> {
     /// Applies the evaluation width the semantic pass chose for the node.
     fn widen(&self, e: &Expr, ex: Ex) -> Ex {
         match self.a.widths.get(&e.id) {
-            Some(&w) if w != ex.w && w >= ex.w => {
+            Some(&w) if w > ex.w => {
                 let sg = ex.signed;
                 conv(ex, w, sg)
             }
@@ -3080,7 +3080,7 @@ impl<'a> Lowerer<'a> {
             self.unsupported(arg.span, "this number");
             return;
         };
-        let Some(x) = self.expr(&arg) else { return };
+        let Some(x) = self.expr(arg) else { return };
         // Digits are worked out at the argument's own width (a Byte needs no 32-bit division).
         let w = aw.max(8);
         let digits = match w {

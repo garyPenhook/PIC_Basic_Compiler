@@ -458,6 +458,67 @@ fn starts_asm(code: &str) -> bool {
     low == "asm" || (low.starts_with("asm") && !low.as_bytes()[3].is_ascii_alphanumeric() && low.as_bytes()[3] != b'_')
 }
 
+/// True for a line that starts an assembler block: `Asm` where a statement can begin, as the lexer reads it, after
+/// nothing but blanks and block comments, or after a `:` (`x = 1 : Asm`, `{ note } Asm`). Text in a string, a block
+/// comment or a line comment does not count.
+fn line_starts_asm(line: &str) -> bool {
+    let b = line.as_bytes();
+    let mut i = 0;
+    let mut in_str = false;
+    let mut head = true;
+    while i < b.len() {
+        let c = b[i];
+        if in_str {
+            in_str = c != b'"';
+        } else if c == b'"' {
+            in_str = true;
+            head = false;
+        } else if c == b'\'' || (c == b'/' && b.get(i + 1) == Some(&b'/')) {
+            return false;
+        } else if c == b'{' || (c == b'(' && b.get(i + 1) == Some(&b'*')) {
+            // A block comment within the line is skipped (nesting as in the lexer); one left open ends the line.
+            let mut depth: Vec<u8> = Vec::new();
+            while i < b.len() {
+                match depth.last() {
+                    Some(b'(') if b[i] == b'*' && b.get(i + 1) == Some(&b')') => {
+                        depth.pop();
+                        i += 2;
+                    }
+                    Some(b'{') if b[i] == b'}' => {
+                        depth.pop();
+                        i += 1;
+                    }
+                    _ if b[i] == b'(' && b.get(i + 1) == Some(&b'*') => {
+                        depth.push(b'(');
+                        i += 2;
+                    }
+                    _ if b[i] == b'{' => {
+                        depth.push(b'{');
+                        i += 1;
+                    }
+                    _ => i += 1,
+                }
+                if depth.is_empty() {
+                    break;
+                }
+            }
+            if !depth.is_empty() {
+                return false;
+            }
+            continue;
+        } else if c == b':' {
+            head = true;
+        } else if !c.is_ascii_whitespace() {
+            if head && starts_asm(&line[i..]) {
+                return true;
+            }
+            head = false;
+        }
+        i += 1;
+    }
+    false
+}
+
 /// Updates the open-comment stack for one line, ignoring text in strings and after `'` or `//`.
 fn scan_block_comments(line: &str, blocks: &mut Vec<u8>) {
     let b = line.as_bytes();
@@ -546,8 +607,11 @@ pub fn preprocess(file: u32, src: &str, defined: &mut HashSet<String>, predef: &
                 }
             }
             // A comment line that begins with the word `Asm` is not an assembler block.
-            if active && !was_in_comment && starts_asm(line) {
+            if active && !was_in_comment && line_starts_asm(line) {
                 in_asm = true;
+                // A block comment left open on the `Asm` line is refused by the lexer; the body is raw either way, so
+                // the comment must not hide the directives after `End Asm`.
+                blocks.clear();
             }
             out.push_str(if active { line } else { "" });
             out.push('\n');
@@ -808,5 +872,22 @@ mod tests {
         let (t, errs) = run("(*\nAsm\n*)\nAsm\n#notadirective\nEnd Asm\n#ifdef FOO\nBAD\n#endif\n", &p);
         assert_eq!(errs, 0, "{t:?}");
         assert!(t.contains("#notadirective") && !t.contains("BAD"), "{t:?}");
+    }
+
+    #[test]
+    fn asm_after_a_colon_starts_an_asm_block() {
+        let p = Predef::default();
+        // as the lexer reads it: the body is raw, so a `#` line in it is not a directive
+        for head in ["x = 1 : Asm", "x = 1:asm", "Start: Asm ' body follows", "x = 1 { c } : Asm", "{ setup } Asm", "(* a *) (* b *)  Asm", "Asm { open note"] {
+            let (t, errs) = run(&format!("{head}\n#notadirective\nEnd Asm\n#ifdef FOO\nBAD\n#endif\n"), &p);
+            assert_eq!(errs, 0, "{head}: {t:?}");
+            assert!(t.contains("#notadirective") && !t.contains("BAD"), "{head}: {t:?}");
+        }
+        // a `: Asm` in a string, a line comment or a block comment is text
+        for head in ["s = \": Asm\"", "x = 1 ' : Asm", "x = 1 // : Asm", "x = 1 { : Asm }", "x = 1 : Asmx = 2", "x = 1 { c } Asm", "Asmx = 1"] {
+            let (t, errs) = run(&format!("{head}\n#define FOO\n#ifdef FOO\nYES\n#endif\n"), &p);
+            assert_eq!(errs, 0, "{head}: {t:?}");
+            assert!(t.contains("YES") && !t.contains('#'), "{head}: {t:?}");
+        }
     }
 }

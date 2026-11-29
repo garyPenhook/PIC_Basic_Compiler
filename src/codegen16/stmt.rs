@@ -1164,7 +1164,7 @@ impl<'p> G<'p> {
             }
             // The same byte reached twice (a variable inside a frame) is copied once.
             let mut seen = BTreeSet::new();
-            bytes.retain(|m| m.addr().map_or(true, |a| seen.insert(a)));
+            bytes.retain(|m| m.addr().is_none_or(|a| seen.insert(a)));
         }
         let obj = self.nvars + 4 + self.p.funcs.len() + 1 + id;
         if self.layout.is_some() {

@@ -3157,7 +3157,7 @@ impl<'p> Gen<'p> {
             && self.tgt.opt
             && self.p.speed
             && let Some(k) = r.as_const()
-            && self.div_word_const(op, l, k as u32)
+            && self.div_word_const(op, l, k)
         {
             return;
         }
@@ -3165,7 +3165,7 @@ impl<'p> Gen<'p> {
             && !e.signed
             && self.tgt.opt
             && let Some(k) = r.as_const()
-            && self.div_byte_const(op, l, k as u32)
+            && self.div_byte_const(op, l, k)
         {
             return;
         }
@@ -3299,7 +3299,6 @@ impl<'p> Gen<'p> {
         let n = Self::nb(e);
         let left = op == BinKind::Shl;
         if let Some(k) = r.as_const() {
-            let k = k as u32;
             if k == 0 {
                 self.gen_val(l);
                 return;
@@ -3547,7 +3546,7 @@ impl<'p> Gen<'p> {
                         let mb = m.at(i);
                         // The final byte decides the fall-through case itself; earlier ones skip on a set bit.
                         let jump_if_set = on_set || n != last;
-                        let dest = if n == last && !on_set { target } else if on_set { target } else { &skip };
+                        let dest = if on_set || n == last { target } else { &skip };
                         if mask.is_power_of_two() {
                             self.fbit(if jump_if_set { "btfsc" } else { "btfss" }, &mb, mask.trailing_zeros() as u8);
                             self.br(Cc::Always, dest);

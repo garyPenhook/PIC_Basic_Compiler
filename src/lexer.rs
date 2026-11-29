@@ -101,6 +101,11 @@ pub fn lex(file: u32, src: &str, diags: &mut Diagnostics) -> Vec<Token> {
         let sp = span!();
         // Inside a block comment.
         if let Some(&(open, osp)) = block_depth.last() {
+            // The lines after `Asm` are raw, so where its body begins must not hang on a comment's end.
+            if c == '\n' && asm_pending {
+                asm_pending = false;
+                diags.error("E-LEX", osp, "a block comment on an `Asm` line must close on that line");
+            }
             if c == '*' && chars.get(i + 1) == Some(&')') && open == '(' {
                 adv!();
                 adv!();
@@ -355,9 +360,16 @@ pub fn lex(file: u32, src: &str, diags: &mut Diagnostics) -> Vec<Token> {
             }
         }
     }
-    for (open, osp) in block_depth.iter().rev() {
+    for (k, (open, osp)) in block_depth.iter().enumerate().rev() {
         let close = if *open == '(' { "*)" } else { "}" };
-        diags.error("E-LEX", *osp, format!("block comment is not closed (expected `{close}`)"));
+        let d = diags.error_with("E-LEX", *osp, format!("block comment is not closed (expected `{close}`)"));
+        // Block comments nest, so a `{` or `(*` written as text inside a comment opens one more.
+        if k > 0 {
+            let (outer, osp0) = block_depth[k - 1];
+            let o = if outer == '(' { "(*" } else { "{" };
+            let inner = if *open == '(' { "(*" } else { "{" };
+            d.note(osp0, format!("the `{inner}` is inside the `{o}` comment opened here; block comments nest, so it needs its own `{close}`"));
+        }
     }
     toks.push(Token { tok: Tok::Newline, span: Span { file, line, col } });
     toks.push(Token { tok: Tok::Eof, span: Span { file, line, col } });

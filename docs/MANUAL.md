@@ -2181,7 +2181,8 @@ Asm Preserves(W, STATUS, BSR)
 End Asm
 ```
 **Notes** Comments inside the block are assembler comments (`;`). The block ends at a line holding
-`End Asm`. Stack use of `call` in raw `Asm` is counted by the `E-STACK` check.
+`End Asm`. `Asm` starts a line or follows a `:` (`x = 1 : Asm`); either way the lines up to `End Asm` are raw, so a
+`#` line among them is not a preprocessor directive. Stack use of `call` in raw `Asm` is counted by the `E-STACK` check.
 
 ## CFile
 
@@ -8457,7 +8458,9 @@ found = OwSearchNext()
 **Overview** Finds the next device of the search that `OwSearchFirst` started, and puts its code in `OwRom(0..7)`.
 
 **Returns** `Boolean`: False when there is no further device (the next call then starts a new search) or the code
-read is damaged.
+read is damaged (its CRC does not come out 0). After a damaged code the next call goes on past it, so a device
+that always answers badly cannot stop the search; a misread can make the search miss devices, so search again to be
+sure of the whole set.
 
 **Example**
 ```basic

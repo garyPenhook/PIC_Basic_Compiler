@@ -180,8 +180,10 @@ Public Function OwCrc8(ByVal crc As Byte, ByVal b As Byte) As Byte
     Result = crc
 End Function
 
-' The next device's ROM code in `OwRom`; False when there is none (the search is over: the next call starts again) or the
-' code read is damaged. The devices are visited in order of their codes. A device added or taken off the line during a
+' The next device's ROM code in `OwRom`; False when there is none (the next call starts the search again) or the code
+' read is damaged (its CRC does not come out 0). After a damaged code the next call goes on past it, so a device that
+' always answers badly cannot stop the search; a misread can make the search miss devices, so search again to be sure
+' of the whole set. The devices are visited in order of their codes. A device added or taken off the line during a
 ' search can make it miss or repeat one.
 Public Function OwSearchNext() As Boolean
     Dim pos As Byte
