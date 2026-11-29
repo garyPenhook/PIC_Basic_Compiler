@@ -228,3 +228,17 @@ fn same_text_module_with_different_includes_is_loaded_twice() {
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(mids, 2, "mid.bas copies with different leaf modules were merged");
 }
+
+/// A program named with a bare file name (`basil main.bas` in its own folder) finds a module beside it: the
+/// folder of `main.bas` is then empty, and the case-exact name check read `read_dir("")`, which fails (0.1.306).
+#[test]
+fn module_beside_a_bare_file_name_is_found() {
+    let dir = std::env::temp_dir().join(format!("basil_bare_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("helper.bas"), "Module Helper\nPublic Dim hv As Byte\n").unwrap();
+    std::fs::write(dir.join("main.bas"), "Device = 18F25K22\nClock = 16\nInclude \"helper\"\nhv = 1\n").unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_basil")).current_dir(&dir).args(["--check", "main.bas"]).output().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+}

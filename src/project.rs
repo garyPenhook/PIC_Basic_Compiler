@@ -127,9 +127,10 @@ struct Loader<'c> {
 impl Loader<'_> {
     /// Looks for module file `fname` next to the including file, then in the library folders. The name must match
     /// the file's case exactly, also on a case-insensitive file system (Windows, macOS), so a program builds the
-    /// same everywhere.
+    /// same everywhere. An empty folder (the parent of a bare `prog.bas`) is the current one: `read_dir("")` fails.
     fn find_include(&self, dir: &Path, fname: &str) -> Option<PathBuf> {
         std::iter::once(dir).chain(self.cfg.lib_dirs.iter().map(PathBuf::as_path)).find_map(|d| {
+            let d = if d.as_os_str().is_empty() { Path::new(".") } else { d };
             let cand = d.join(fname);
             let exact = || std::fs::read_dir(d).is_ok_and(|rd| rd.flatten().any(|e| e.file_name().to_str() == Some(fname)));
             (cand.is_file() && exact()).then_some(cand)
