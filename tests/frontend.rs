@@ -115,6 +115,11 @@ fn multi_file_projects() {
         if o.errors != want || (want.is_empty() && o.warnings != header(&main, "warn:")) {
             failures.push(format!("{}: errors {:?} (wanted {:?}), warnings {:?}\n{}", p.display(), o.errors, want, o.warnings, o.rendered));
         }
+        for line in says(&main) {
+            if !o.rendered.contains(&line) {
+                failures.push(format!("{}: output does not contain {line:?}\n{}", p.display(), o.rendered));
+            }
+        }
     }
     assert!(n >= 4, "project corpus went missing");
     assert!(failures.is_empty(), "{}", failures.join("\n"));
@@ -241,4 +246,42 @@ fn module_beside_a_bare_file_name_is_found() {
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_basil")).current_dir(&dir).args(["--check", "main.bas"]).output().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+}
+
+/// Every code the compiler can report has a row in `docs/DIAGNOSTICS.md` (which `basil --explain` prints), and every row of
+/// that table is in the manual's Appendix C, so neither list falls behind the compiler.
+#[test]
+fn manual_lists_every_diagnostic_code() {
+    let src = root().join("src");
+    let mut files = vec![];
+    let mut dirs = vec![src];
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                dirs.push(p);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                files.push(p);
+            }
+        }
+    }
+    let mut emitted = std::collections::BTreeSet::new();
+    for f in files {
+        let text = std::fs::read_to_string(&f).unwrap();
+        // Codes passed to the diagnostics as string literals: "E-..." / "W-...".
+        for part in text.split('"').skip(1).step_by(2) {
+            let is_code = (part.starts_with("E-") || part.starts_with("W-")) && part.len() > 2 && part[2..].chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '-');
+            if is_code && part != "E-NOPE" {
+                emitted.insert(part.to_string());
+            }
+        }
+    }
+    let missing: Vec<&String> = emitted.iter().filter(|c| basil::explain::table_row(c).is_none()).collect();
+    assert!(missing.is_empty(), "codes the compiler reports but docs/DIAGNOSTICS.md does not list: {missing:?}");
+    let table = std::fs::read_to_string(root().join("docs/DIAGNOSTICS.md")).unwrap();
+    let manual = std::fs::read_to_string(root().join("docs/MANUAL.md")).unwrap();
+    let appendix = &manual[manual.find("# Appendix C").expect("the manual has an Appendix C")..];
+    for row in table.lines().filter(|l| l.starts_with("| E-") || l.starts_with("| W-")) {
+        assert!(appendix.contains(row), "docs/DIAGNOSTICS.md row missing from the manual's Appendix C:\n{row}");
+    }
 }

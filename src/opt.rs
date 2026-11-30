@@ -503,6 +503,11 @@ fn all_bodies(p: &mut Program) -> impl Iterator<Item = (Option<FuncId>, &mut Vec
 
 // ---- passes -----------------------------------------------------------------------------------
 
+/// Folds the constant parts of `e`, bottom up (the lowering pass uses it for constants it lowers as expressions).
+pub fn fold_ex(e: &mut Ex) {
+    m_ex(e, &mut fold);
+}
+
 fn fold_all(p: &mut Program) {
     for (_, body) in all_bodies(p) {
         m_block(body, &mut fold);
@@ -2279,6 +2284,15 @@ pub fn interrupt_vars(p: &Program) -> Option<HashSet<VarId>> {
         vars.extend(e.writes.iter().chain(e.reads.iter()).copied());
     }
     Some(vars)
+}
+
+/// The routines whose address the program takes (`AddressOf(Routine)`), in any routine, reached or not.
+pub fn address_taken(p: &Program) -> HashSet<FuncId> {
+    let mut all = Facts::default();
+    for f in p.funcs.iter().map(|f| &f.body).chain(std::iter::once(&p.main.body)) {
+        w_block(&mut all, f);
+    }
+    all.faddr
 }
 
 /// Routines something other than a plain call can reach: their address is taken, or an `Asm`

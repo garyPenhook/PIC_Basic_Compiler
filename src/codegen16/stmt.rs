@@ -1111,7 +1111,13 @@ impl<'p> G<'p> {
             let in_isr = self.isr_end.is_some();
             let mut callees = BTreeSet::new();
             stmt_calls(body, &mut callees);
-            let prev = self.prev_calls.clone();
+            // An `Asm` block can call any routine whose address the program takes, and so can the routines it reaches.
+            let mut lines = Vec::new();
+            crate::opt::collect_asm(body, &mut lines);
+            if !lines.is_empty() {
+                callees.extend(crate::opt::address_taken(self.p));
+            }
+            let prev = crate::codegen::with_indirect_calls(self.p, &self.prev_calls);
             let closure = move |roots: &BTreeSet<FuncId>| {
                 let mut all: BTreeSet<FuncId> = BTreeSet::new();
                 let mut stack: Vec<FuncId> = roots.iter().copied().collect();

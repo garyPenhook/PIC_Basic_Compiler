@@ -82,10 +82,31 @@ fn valid_programs_assemble_or_are_deferred() {
 fn unsupported_features_are_reported_not_miscompiled() {
     let out = scratch("unsupported");
     let src = out.join("u.bas");
-    std::fs::write(&src, "Program T\nDevice = 18F27Q10\nDim i As Byte\nDim j As Bit\nj = Bit(i)\n").unwrap();
+    std::fs::write(&src, "Program T\nDevice = 18F27Q10\nDim i As Byte\nSub S(ByRef b As Bit)\nb = 1\nEnd Sub\nS(i.3)\n").unwrap();
     let r = Command::new(basil()).arg(&src).arg("-S").output().unwrap();
     assert!(!r.status.success());
     assert!(String::from_utf8_lossy(&r.stderr).contains("E-BACKEND"));
+}
+
+/// What the enhanced mid-range core cannot build (a second handler, a priority) is reported at the handler's
+/// declaration, not at 0:0.
+#[test]
+fn pic16_handler_errors_point_at_the_handler() {
+    let out = scratch("pic16isr");
+    let cases = [
+        ("two", "Interrupt A()\nn = 1\nEnd Interrupt\nInterrupt B()\nn = 2\nEnd Interrupt\n", "two.bas:7:", "single interrupt vector"),
+        ("prio", "Dim m As Byte\nDim k As Byte\nDim j As Byte\nInterrupt A(ipLow)\nn = 1\nEnd Interrupt\n", "prio.bas:7:", "no interrupt priorities"),
+    ];
+    for (name, body, at, msg) in cases {
+        let src = out.join(format!("{name}.bas"));
+        std::fs::write(&src, format!("Program T\nDevice = 16F18346\nDim n As Byte\n{body}n = 0\n")).unwrap();
+        let r = Command::new(basil()).arg(&src).arg("-S").output().unwrap();
+        assert!(!r.status.success());
+        let text = String::from_utf8_lossy(&r.stderr);
+        let errs: Vec<&str> = text.lines().filter(|l| l.contains(": error[")).collect();
+        assert_eq!(errs.len(), 1, "{text}");
+        assert!(errs[0].contains(at) && errs[0].contains(msg), "{text}");
+    }
 }
 
 #[test]
@@ -426,6 +447,69 @@ fn frames_overlay_only_when_never_live_together() {
                 assert!(!chain[j].iter().any(|y| a[*y] == a[x]), "{x} overlaps {}", chain[j].iter().find(|y| a[**y] == a[x]).unwrap());
             }
         }
+    }
+}
+
+/// A routine whose address is taken can be called through it from an `Asm` block, a call the call graph has no edge
+/// for: its frame must not share RAM with the frame of the routine whose `Asm` block may make that call.
+#[test]
+fn address_taken_routine_frame_stays_apart_from_its_asm_caller() {
+    let out = scratch("faddr");
+    let src = out.join("faddr.bas");
+    std::fs::write(
+        &src,
+        "Program T\nDevice = 18F27Q10\nClock = 64\nConfig FEXTOSC = OFF, RSTOSC = HFINTOSC_64MHZ, WDTE = OFF, LVP = ON\n\
+         Dim fp As LongWord\nDim out1 As Byte\nDim out2 As Byte\n\
+         Sub Target()\n  Dim t As Byte\n  t = PORTA\n  out2 = t + 1\nEnd Sub\n\
+         Sub Caller()\n  Dim c As Byte\n  c = PORTB\n  fp = AddressOf(Target)\n  Asm\n    movff T_FP+2, PCLATU\n    movff T_FP+1, PCLATH\n    movf T_FP, w, c\n  End Asm\n  out1 = c\nEnd Sub\n\
+         Caller()\nEnd\n",
+    )
+    .unwrap();
+    for flags in [&[][..], &["-O0"][..]] {
+        let hex = out.join("faddr.hex");
+        let r = Command::new(basil()).arg(&src).arg("-S").args(flags).arg("-o").arg(&hex).output().unwrap();
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        let a = data_addrs(&std::fs::read_to_string(out.join("faddr.S")).unwrap());
+        assert_ne!(a["T_CALLER__C"], a["T_TARGET__T"], "{flags:?}: the called routine's frame overlays its caller's");
+    }
+}
+
+/// A `Save` block in a handler copies the frame of a routine its `Asm` may call through an address, as it does for one
+/// it calls by name: the main program calls the same routine, and the handler would otherwise overwrite its local.
+#[test]
+fn save_in_a_handler_copies_the_frame_of_a_routine_called_through_its_address() {
+    let out = scratch("savefaddr");
+    let jump18 = "movff T_FP+2, PCLATU\nmovff T_FP+1, PCLATH\nmovf T_FP, w, c\n";
+    let jump16 = "movlb 0\nmovf T_FP+1, w\nmovwf PCLATH\nmovf T_FP, w\n";
+    for (dev, head, jump) in [("18F27Q10", "Clock = 64\nConfig FEXTOSC = OFF, RSTOSC = HFINTOSC_64MHZ, WDTE = OFF, LVP = ON\n", jump18), ("16F18346", "", jump16)] {
+        let src = out.join(format!("s{dev}.bas"));
+        std::fs::write(&src, format!("Program T\nDevice = {dev}\n{head}Dim fp As LongWord\nDim out2 As Byte\n\
+            Sub Target()\nDim t As Byte\nt = PORTA\nout2 = t + 1\nEnd Sub\n\
+            Interrupt H()\nSave(0)\nAsm\n{jump}callw\nEnd Asm\nRestore\nEnd Interrupt\n\
+            fp = AddressOf(Target)\nEnable(H)\nWhile True\nTarget()\nWend\n")).unwrap();
+        for flags in [&[][..], &["-O0"][..]] {
+            let r = Command::new(basil()).arg(&src).arg("-S").args(flags).arg("-o").arg(out.join(format!("s{dev}.hex"))).output().unwrap();
+            assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+            let asm = std::fs::read_to_string(out.join(format!("s{dev}.S"))).unwrap();
+            let isr = &asm[asm.find("\nT_H:").unwrap()..asm.find("__isr_end").unwrap()];
+            assert!(isr.matches("T_TARGET__T").count() >= 2, "{dev} {flags:?}: the handler does not save and restore Target's frame:\n{isr}");
+        }
+    }
+    // The dsPIC33 pushes the frame by its address.
+    let src = out.join("s33.bas");
+    std::fs::write(&src, "Program T\nDevice = dsPIC33CK64MC105\nClock = 8\nDim fp As LongWord\nDim out2 As Byte\n\
+        Sub Target()\nDim t As Byte\nt = Byte(PORTA)\nout2 = t + 1\nEnd Sub\n\
+        Interrupt T1()\nSave(0)\nAsm\nnop\nEnd Asm\nRestore\nEnd Interrupt\n\
+        fp = AddressOf(Target)\nWhile True\nTarget()\nWend\n").unwrap();
+    for flags in [&[][..], &["-O0"][..]] {
+        let r = Command::new(basil()).arg(&src).arg("-S").args(flags).arg("-o").arg(out.join("s33.hex")).output().unwrap();
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        let asm = std::fs::read_to_string(out.join("s33.S")).unwrap();
+        let line = asm.lines().find(|l| l.contains(".equ T_TARGET__T,")).expect("Target's local");
+        let addr = line.split(',').nth(1).unwrap().split_whitespace().next().unwrap().to_string();
+        let isr = &asm[asm.find("__T1Interrupt:").unwrap()..];
+        let isr = &isr[..isr.find("retfie").unwrap()];
+        assert!(isr.matches(&format!("#{addr},")).count() >= 2, "{flags:?}: the handler does not save and restore Target's frame:\n{isr}");
     }
 }
 

@@ -123,6 +123,31 @@ pub fn independent(calls: &[BTreeSet<FuncId>], isr: &[bool]) -> Vec<Vec<bool>> {
     (0..n).map(|f| (0..n).map(|g| f != g && !reach[f][g] && !reach[g][f] && !isr[f] && !isr[g]).collect()).collect()
 }
 
+/// `calls` (one entry per routine, then the main program) with the calls a routine whose address is taken can get through
+/// that address: from every routine with an `Asm` block or a C routine behind it (`Extern`), and from the main program when
+/// it has an `Asm` block. Such a call has no edge of its own, so without these the routine's frame could share RAM with
+/// the frame of the routine that calls it. Used for the frame layout only (the stack depth counts direct calls).
+pub fn with_indirect_calls(p: &Program, calls: &[BTreeSet<FuncId>]) -> Vec<BTreeSet<FuncId>> {
+    let mut out = calls.to_vec();
+    let targets = crate::opt::address_taken(p);
+    if targets.is_empty() {
+        return out;
+    }
+    let has_asm = |b: &[S]| {
+        let mut lines = Vec::new();
+        crate::opt::collect_asm(b, &mut lines);
+        !lines.is_empty()
+    };
+    let n = p.funcs.len();
+    for (i, set) in out.iter_mut().enumerate() {
+        let can = if i < n { p.funcs[i].ext || has_asm(&p.funcs[i].body) } else { i == n && has_asm(&p.main.body) };
+        if can {
+            set.extend(targets.iter().copied());
+        }
+    }
+    out
+}
+
 /// A run of RAM being filled by `plan_layout`.
 struct Region {
     lo: u32,
@@ -558,7 +583,8 @@ fn compute_facts(g: &Gen, items: &[Item]) -> Facts {
         }
         regs[*f] = r;
     }
-    Facts { regs, calls: g.calls.clone() }
+    // `save_block` copies the frames of everything a block can reach, a routine called through its address included.
+    Facts { regs, calls: with_indirect_calls(g.p, &g.calls) }
 }
 
 // Routines called anywhere in a statement list.
@@ -5408,6 +5434,10 @@ impl<'p> Gen<'p> {
             // A routine named in an `Asm` block is reached as well.
             let mut lines = Vec::new();
             crate::opt::collect_asm(body, &mut lines);
+            // So is, through its address, any routine whose address the program takes.
+            if !lines.is_empty() {
+                callees.extend(crate::opt::address_taken(self.p));
+            }
             for l in lines {
                 for tok in l.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).filter(|t| !t.is_empty()) {
                     if let Some(f) = self.p.funcs.iter().position(|f| f.asm == tok) {
@@ -7176,7 +7206,7 @@ fn generate_inner(p: &Program, tgt: &Target) -> (Generated, Vec<String>) {
     for &(f, _) in &p.isrs {
         isr_mask[f] = true;
     }
-    let indep = independent(&g1.calls, &isr_mask);
+    let indep = independent(&with_indirect_calls(p, &g1.calls), &isr_mask);
     let nvars = p.vars.len();
     let mut save_bytes = vec![0u32; p.n_saves + p.isrs.len()];
     let mut soft = g1.soft_max;

@@ -59,7 +59,7 @@ pub enum Pre {
 pub fn scan_header(text: &str) -> Predef {
     let mut p = Predef::default();
     for line in text.lines() {
-        let code = line.split('\'').next().unwrap_or("").trim().to_ascii_lowercase();
+        let code = strip_comment(line).trim().to_ascii_lowercase();
         let (word, rest) = match code.find(|c: char| c.is_whitespace() || c == '=') {
             Some(i) => (&code[..i], code[i..].trim_start()),
             None => (code.as_str(), ""),
@@ -107,13 +107,16 @@ struct Eval<'a> {
     defined: &'a HashSet<String>,
 }
 
-/// The directive text up to a `'` comment; a `'` inside a quoted text value is part of the text.
+/// The directive text up to a `'` or `//` comment, as the lexer reads one; a `'` or `//` inside a quoted text value is part
+/// of the text.
 fn strip_comment(s: &str) -> &str {
     let mut in_text = false;
+    let b = s.as_bytes();
     for (i, c) in s.char_indices() {
         match c {
             '"' => in_text = !in_text,
             '\'' if !in_text => return &s[..i],
+            '/' if !in_text && b.get(i + 1) == Some(&b'/') => return &s[..i],
             _ => {}
         }
     }
@@ -126,8 +129,20 @@ fn tokenize_expr(s: &str) -> Result<Vec<String>, String> {
     let mut i = 0;
     while i < b.len() {
         let c = b[i];
+        // A value just before: a `%` after one is `mod`, otherwise it starts a binary number.
+        let after_value = out.last().is_some_and(|t: &String| {
+            t == ")" || (t.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '"' || c == '$') && !["and", "or", "not", "in", "mod"].contains(&t.as_str()))
+        });
         if c.is_whitespace() {
             i += 1;
+        } else if (c == '$' && b.get(i + 1).is_some_and(char::is_ascii_hexdigit)) || (c == '%' && !after_value && b.get(i + 1).is_some_and(|d| *d == '0' || *d == '1')) {
+            // `$FF` and `%1010`, as in the program text.
+            let st = i;
+            i += 1;
+            while i < b.len() && b[i].is_ascii_alphanumeric() {
+                i += 1;
+            }
+            out.push(b[st..i].iter().collect::<String>().to_ascii_lowercase());
         } else if c.is_ascii_alphanumeric() || c == '_' || c == '.' {
             let st = i;
             while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == '_' || b[i] == '.') {
@@ -371,13 +386,21 @@ impl Eval<'_> {
             _ if self.defined.contains(&t) => Ok(Val::Bool(true)),
             _ => {
                 let numeric = t.starts_with(|c: char| c.is_ascii_digit() || c == '.');
+                // `$FF`, `0xFF`, `%1010`, `0b1010`: whole numbers in another radix, as in the program text.
+                let radix = [("$", 16), ("0x", 16), ("%", 2), ("0b", 2)].iter().find_map(|(p, r)| t.strip_prefix(p).filter(|d| !d.is_empty()).map(|d| (d, *r)));
+                if let Some((digits, r)) = radix {
+                    return u64::from_str_radix(digits, r).map(|n| Val::Num(n as f64)).map_err(|_| format!("`{t}` is not a number"));
+                }
                 if let (true, Ok(n)) = (numeric, t.parse::<f64>()) {
                     Ok(Val::Num(n))
                 } else if t.starts_with(|c: char| c.is_ascii_digit()) {
                     // A device name such as 18F27Q10.
                     Ok(Val::Str(t))
-                } else if t.starts_with("pic18") {
+                } else if t.strip_prefix("pic").is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit())) {
+                    // PIC18F27Q10, PIC16F18346: the name `_device` holds without its `PIC`.
                     Ok(Val::Str(t[3..].to_string()))
+                } else if t.starts_with("dspic") {
+                    Ok(Val::Str(t))
                 } else {
                     Err(format!("`{t}` is not a number, a name given a value by #define or #constant, or a predefined constant (_clock, _device, _core, _ram, _maxram, _maxrom, _eeprom, _ports, _adc, _usart, _mssp, _ccp, _comparator, _flash_write, _usb, _eccp, _adres, _has, _i2chw)"))
                 }
@@ -842,6 +865,30 @@ mod tests {
         let (t, errs) = run("#define LED RB3\n#define Msg hello world\n#define A 3\n#define A\n#if A = 3\nBAD\n#endif\n#ifdef led\nYES\n#endif\n", &p);
         assert_eq!(errs, 1, "only the comparison of the valueless A: {t:?}");
         assert!(t.contains("YES") && !t.contains("BAD"), "{t:?}");
+    }
+
+    #[test]
+    fn radix_numbers_line_comments_and_pic_prefixes_in_conditions() {
+        let p = Predef { clock: Some(32.0), device: Some("16f18346".into()), ..Predef::default() };
+        // `$`, `0x`, `%`, `0b` numbers; `%` after a value is still `mod`
+        let (t, errs) = run("#if _clock = 0x20 and _clock = $20 and %100000 = 32 and 0b11 = 3 and 7 % 4 = 3 and (9) % 5 = 4\nYES\n#endif\n", &p);
+        assert_eq!(errs, 0, "{t:?}");
+        assert!(t.contains("YES"), "{t:?}");
+        // a `//` comment ends a directive as a `'` one does, but not inside a text value
+        let (t, errs) = run("#define K 3 // three\n#constant N = 4 // four\n#constant S = \"a//b\"\n#if K = 3 and N = 4\nYES\n#endif\n", &p);
+        assert_eq!(errs, 0, "{t:?}");
+        assert!(t.contains("YES") && t.contains("Const N = 4\n") && t.contains("Const S = \"a//b\""), "{t:?}");
+        // and a header line, which gives `_device` and `_clock`
+        let h = scan_header("Device = 18F27Q10 // main board\nClock = 64 // MHz\n#option I2c = Hardware // MSSP\n");
+        assert_eq!((h.device.as_deref(), h.clock, h.i2c_hw), (Some("18f27q10"), Some(64.0), true));
+        // a device name may carry its `PIC` prefix on every family, and a dsPIC name is compared whole
+        let (t, errs) = run("#if _device = PIC16F18346 and _device = 16F18346 and _device <> PIC18F27Q10\nYES\n#endif\n", &p);
+        assert_eq!(errs, 0, "{t:?}");
+        assert!(t.contains("YES"), "{t:?}");
+        let d = Predef { device: Some("dspic33ck64mc105".into()), ..Predef::default() };
+        let (t, errs) = run("#if _device = dsPIC33CK64MC105\nYES\n#endif\n", &d);
+        assert_eq!(errs, 0, "{t:?}");
+        assert!(t.contains("YES"), "{t:?}");
     }
 
     #[test]

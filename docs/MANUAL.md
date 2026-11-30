@@ -1,27 +1,30 @@
 # Basil Manual
 
-Revision for **basil 0.1.256**, target devices: the PIC18 and PIC16 parts listed in *Supported device*.
+Revision for **basil 0.1.312**, target devices: the PIC18 and PIC16 parts listed in *Supported device*, and the
+dsPIC33CK64MC105, which is in progress (not yet "Supported").
 
 This manual describes exactly what the compiler accepts and generates today. It gives an overview of the
 language, then one entry per command (Syntax, Overview, Parameters, Example, Notes), then one entry
 per library routine, each under its own heading (listed in the contents of the PDF). Anything not listed here is not supported; Appendix A lists the alternative
-spellings that are accepted and the common BASIC features that are missing or different, and
-Appendix B is a checklist to work through when testing.
+spellings that are accepted and the common BASIC features that are missing or different, Appendix B is a checklist
+for bringing a program up on real hardware, and Appendix C lists every diagnostic code.
 
-Status of the code: every feature below passes the Microchip MDB simulator suite and the host test
-suite. **Nothing has been run on a real chip yet** (decision D6). Where a feature depends on pin
+Status of the code: every feature below passes the test suite in the Microchip MDB simulator and in basil-sim, the
+cycle-exact simulator of the picsim repository. **Nothing has been run on a real chip yet** (decision D6). Where a feature depends on pin
 behaviour the simulator cannot model (serial bytes on the wire, PWM waveforms, external timer
 edges, I2C/SPI traffic, LCD/OLED panels), that is stated, and those are the items to test on
 hardware first.
 
-Related documents: `docs/LANGUAGE.md` (formal language rules), `docs/GRAMMAR.md`,
-`docs/LIBRARY.md`, `docs/DIAGNOSTICS.md`, `docs/CLOCK.md`, `docs/ABI.md`, `QUICKSTART.md`.
+Related documents: `QUICKSTART.md` (installing the tools), `docs/LANGUAGE.md` (formal language rules), `docs/GRAMMAR.md`,
+`docs/LIBRARY.md` (library status per part and the test program of each module), `docs/DEVICE-STATUS.md` (data sheets,
+errata and tests behind each supported part), `docs/DIAGNOSTICS.md`, `docs/CLOCK.md`, `docs/ABI.md`.
 
 ---
 
 # Contents
 
 1. Compiler overview
+   - First program
    - Supported device
    - Running the compiler
    - Optimisation and PIC16 program pages
@@ -44,51 +47,102 @@ Related documents: `docs/LANGUAGE.md` (formal language rules), `docs/GRAMMAR.md`
    - Calling C
    - Preprocessor
 2. Language commands (in categories, alphabetical within each)
-   - Branching and loops; Compiler and assembler; Delays; General; Math; Pin input and output
+   - Branching and loops; Compiler and assembler; Conversions; Declarations; Delays; General; Math; Pin input and output; Strings
 3. Library modules (categories in alphabetical order, modules alphabetical within each)
    - Analog and memory; Bits, maths and strings; Core-independent peripherals; Displays; Sensors, clocks and remote control; Serial and buses; System and clock; Timers and PWM
 4. Diagnostics
 5. Appendix A: Alternative spellings and unsupported forms
-6. Appendix B: Test checklist
+6. Appendix B: Hardware bring-up checklist
+7. Appendix C: All diagnostic codes
 
 ---
 
 # 1. Compiler overview
 
+## First program
+
+`QUICKSTART.md` says how to install basil, the MPLAB XC8 assembler (`pic-as`) and the device packs; `basil --doctor`
+then checks that everything is found. A program that blinks an LED on RB0 of a PIC18F27Q10 twice a second:
+
+```basic
+Program Blink
+Device = 18F27Q10
+Clock = 64
+Config FEXTOSC = OFF, RSTOSC = HFINTOSC_64MHZ, WDTE = OFF, LVP = ON
+
+TRISB.0 = 0                 ' RB0 is an output
+While True
+    LATB.0 = 1
+    DelayMS(500)
+    LATB.0 = 0
+    DelayMS(500)
+Wend
+```
+
+`Device` names the part, `Clock` the speed the program is written for (MHz), and `Config` the configuration words,
+here the internal oscillator at 64 MHz from power-up (see *Device, Clock, Config*). Build it with
+
+```
+basil blink.bas
+```
+
+which prints the size and the share of the part's flash and RAM used (a coloured bar on a terminal):
+
+```
+basil: blink.bas -> blink.hex (36 words, 72 bytes)
+PIC18F27Q10:
+  Flash █░░░░░░░░░░░░░░░░░░░░░░░      72 / 131072 bytes  (0.1%)
+  RAM   █░░░░░░░░░░░░░░░░░░░░░░░       3 / 3359 bytes  (0.1%)
+```
+
+and writes `blink.hex` for the programmer, with `blink.S` (the assembly), `blink.lst` (the same with addresses, the
+BASIC lines and variable names), `blink.map` and `blink.elf` beside it. `basil --check blink.bas` checks the program
+without building it. To run it without hardware, see *Running a program without hardware*.
+
 ## Supported device
 
-<!-- MAINTENANCE: update this section, the library table in docs/LIBRARY.md ("Device support") and
-     the Status column below whenever a device or family is added or changes status. A device is
-     "Supported" only when it compiles, its standard test programs pass, and every library module is
-     either ported for it or fails with #error (docs/DEVICE-FORMAT.md, "Adding a device", steps 7 and 8). -->
+<!-- MAINTENANCE: when a device or family is added or changes status, update this table, docs/DEVICE-STATUS.md (the
+     detailed state, with the rules for calling a part "Supported") and the library table in docs/LIBRARY.md. -->
 
-| Device | Core | Program memory | RAM | Status |
+| Device | Core | Program memory | RAM and data EEPROM | Status and notes |
 |---|---|---|---|---|
-| PIC18F27Q10 | PIC18 (8-bit), legacy instruction set (`XINST = 0`) | 128 KB (65,536 words) | 3,359 usable GPR bytes (as reported by the build summary) | **Supported.** Device file `devices/18F27Q10.toml`, generated from pack `PIC18F-Q_DFP 1.31.492`. All library modules |
-| PIC18F04Q41, PIC18F05Q41, PIC18F06Q41 (14-pin) | PIC18 (8-bit), legacy instruction set (`XINST = 0`), vectored interrupt controller run with `MVECEN = 0` | 16 / 32 / 64 KB (8 / 16 / 32 K words) | 1,024 / 2,048 / 4,096 usable GPR bytes; 512 bytes data EEPROM | **Supported.** Device files `devices/18F04Q41.toml` … (pack `PIC18F-Q_DFP 1.31.492`, data sheets DS40002242F and DS40002214G, facts in `docs/FACTS-18F-Q41.md`). Ports A and C. Library: every module builds for these parts, and `dma` is only on this family; `i2c` is a software host by default (`#option I2c = Hardware` for the I2C1 peripheral) and `pwm` uses the six PWM outputs (see `docs/LIBRARY.md`). In the MPLAB X simulator (PIC18F16Q41) the `timer`, `serial`, `adc`, `eeprom`, `flashwrite`, `spi`, `i2c`, `pwm`, `dma`, `system` and `intosc` tests and the device-independent programs (`Float` among them) run; the other modules are built, not run. Not run on hardware |
-| PIC18F14Q41, PIC18F15Q41, PIC18F16Q41 (20-pin) | as above | 16 / 32 / 64 KB | 1,024 / 2,048 / 4,096 usable GPR bytes; 512 bytes data EEPROM | **Supported**, as the 14-pin parts, with port B (RB4..RB7) |
-| PIC18F23K22 / 24K22 / 25K22 / 26K22 (28-pin), PIC18F43K22 / 44K22 / 45K22 / 46K22 (40/44-pin) and the PIC18LF twins | PIC18 (8-bit), legacy instruction set (`XINST = OFF`; `XINST = ON` is refused), legacy interrupt controller with IPEN in RCON | 8 / 16 / 32 / 64 KB | 512 / 768 / 1,536 / 3,896 bytes; 256 bytes data EEPROM (1,024 on the x6 parts) | **Supported (0.1.245).** Device files `devices/18F23K22.toml` … `18LF46K22.toml` (pack `PIC18F-K_DFP 1.17.312`, data sheet DS40001412H, errata DS80000498K, DS80000512J, DS80000514J, facts in `docs/FACTS-18F-K22.md`). No PPS: the peripheral pins are fixed (EUSART1 RC6/RC7, EUSART2 RB6/RB7 or RD6/RD7, MSSP1 RC3/RC4/RC5, MSSP2 RB1/RB2/RB3 or RD0/RD1/RD4, CCP1..CCP5 as `docs/LIBRARY.md` lists). Every library module except `dma` (the part has none, #error); `intosc` reaches 64 and 32 MHz only with `Config FOSC = INTIO67` (the PLL is on the primary clock path). Tested in basil-sim (the picsim repository models the family) and in MDB, and built for all sixteen parts; not run on hardware |
-| PIC16F17126 (14/16-pin) | PIC16 enhanced mid-range (`pic16e`) | 16K words (28 KB) | 2,048 bytes | **Supported (0.1.50; library and `Float` complete in 0.1.51; assembly `Float` and peephole passes in 0.1.52).** Device file `devices/16F17126.toml` (pack `PIC16F1xxxx_DFP 1.32.471`, data sheet DS40002343F). Integer, Boolean, Char, array, structure, string, `Float`, `Interrupt`, `Reentrant`, `DelayMs/DelayUs` and every library module except `dma` (the part has no DMA) compile and run in the simulator; `AddressOf` of a `Const` array is an FSR address. **Not yet on this core:** calling C and interrupt priorities. `-g` writes the line table, routines and variables (0.1.155; an object that runs across banks is left out of the variable list). Single-call routines are inlined (0.1.53). `Float` is assembly on this core and its routines take their operands in `__A`/`__B` (0.1.54; `FMul`/`FDiv` rewritten on them in 0.1.55: a program using `+ * /` is about 605 words, the PIC18's about 615). Nothing has run on a real part |
-| PIC16F17146 (20-pin) | PIC16 enhanced mid-range (`pic16e`) | 16K words (28 KB) | 2,048 bytes | As the PIC16F17126 (`devices/16F17146.toml`) |
-| PIC16F18313 (8-pin), PIC16F18323 / 18324 / 18325 / 18326 (14-pin), PIC16F18344 / 18345 / 18346 (20-pin) | PIC16 enhanced mid-range (`pic16e`) | 2K / 2K / 4K / 8K / 16K / 4K / 8K / 16K words | 256 / 256 / 512 / 1,024 / 2,048 / 512 / 1,024 / 2,048 bytes; 256 bytes of EEPROM | **Supported (0.1.87; the LF parts 0.1.88).** Device files `devices/16F18313.toml` … `16F18346.toml` (pack `PIC16F1xxxx_DFP 1.32.471`, data sheets DS40001799F, DS40001800E, DS40001795K and DS40001839E, errata DS80000666H, DS80000667E, DS80000668L and DS80000709H, facts in `docs/FACTS-16F183xx.md`). The code generator is the PIC16F171xx one. The PIC16LF18313 … 18346 (1.8 to 3.6 V) have their own device files (`devices/16LF18313.toml` …) with the same registers; their FVR has no 4.096 V gain (DS40001839E Register 16-1). The portable programs and `tests/exec_p16` that apply, with `tests/exec_p183`, pass in the simulator on the PIC16F18346 and the PIC16F18326; every part builds `tests/exec_p183_parts/small.bas`. The power-up clock is chosen with `Config RSTOSC = HFINT32` (32 MHz) or `HFINT1`. Modules: `serial2`, `dma` and `intosc` stop with `#error` (one EUSART, no DMA, `intosc` not ported); `timer` has the old Timer1 and Timer2 (no clock-select or hardware-limit registers, so no `T2Mode*`/`T2Rst*` and no `Timer2StartLimit`); `pwm` offers CCP1, CCP2, PWM5 and PWM6 (channels 1..4); the 8-pin part has port A only and the 14-pin parts no port B. Nothing has run on a real part |
-| PIC16F15213 / 15214 (8-pin), PIC16F15223 / 15224 (14-pin), PIC16F15243 / 15244 (20-pin) | PIC16 enhanced mid-range (`pic16e`) | 2K / 4K words | 256 / 512 bytes; no data EEPROM | **Supported (0.1.89).** Device files `devices/16F15213.toml` … `16F15244.toml` (pack `PIC16F1xxxx_DFP 1.32.471`, data sheet DS40002195E, errata DS80000918K, facts in `docs/FACTS-16F152xx.md`). Fixed clock (no clock switching; `intosc` only sets `OSCFRQ`), 10-bit ADC, one MSSP and EUSART, CCP1/2 and PWM3/4. Library: every module is ported or stops with `#error` (`eeprom`, `serial2`, `dma`); see `docs/LIBRARY.md`. Larger parts of the family (PIC16F15225 …) are not described. |
-| PIC16(L)F15313 / 15323 (8 / 14 pin), 15324 / 15325 (14 pin), 15344 / 15345 (20 pin), 15354 / 15355 / 15356 (28 pin), 15375 / 15376 (40 / 44 pin), 15385 / 15386 (48 pin) | PIC16 enhanced mid-range (`pic16e`) | 2K to 16K words | 256 to 2048 bytes; no data EEPROM | **Supported (0.1.233, pin routing corrected in 0.1.234).** Device files `devices/16F15313.toml` … `16F15386.toml` and the 13 `16LF` twins (pack `PIC16F1xxxx_DFP 1.32.471`, data sheets DS40001897C, DS40001889E, DS40001865F, DS40001853E and DS40001866E, errata DS80000728D, DS80000721D, DS80000717K and DS80000725F, facts in `docs/FACTS-16F153xx.md`). The oscillator of the PIC16F183xx with HFFRQ codes 1 to 32 MHz (`intosc` works for `Clock` = 32 down to 1 and the divided 1 MHz), 10-bit ADC, one or two MSSP and EUSART, CCP1/2 and PWM3 to PWM6 (the library offers PWM3 and PWM4). Library: every module is ported or stops with `#error` (`eeprom`, `dma`, and `serial2` on the PIC16(L)F15313/23); see `docs/LIBRARY.md`. The run-time pin modules number the pins 0..47 (RA = 0..7, RB = 8..15, RC = 16..23, RD = 24..31, RE = 32..39, RF = 40..47), so every port of the 40- and 48-pin parts is reachable; on the 28-pin and larger parts PPS routes each signal to two ports only, which `pwm`, `spi`, `i2c` and `serial2` follow. |
-| PIC16F18056 (28-pin), PIC16F18076 (40/44-pin) | PIC16 enhanced mid-range (`pic16e`) | 16K words (28 KB) | 2,048 bytes; 256 bytes of data flash (EEPROM) | **Supported (0.1.152).** Device files `devices/16F18056.toml`, `16F18076.toml` (pack `PIC16F1xxxx_DFP 1.32.471`, data sheet DS40002325C, errata DS80001014D, facts in `docs/FACTS-16F1805x.md`). Fixed clock (no clock switching; `intosc` only sets `OSCFRQ`), 10-bit ADCC, two MSSP and two EUSART, CCP1/2 and PWM3/4/5. Library: every module is ported except `dma`, which stops with `#error`; `spi` and `i2c` take pins of ports B and C, `pwm` offers CCP1, CCP2, PWM3 and PWM4 (channels 1..4); the pin-number modules (`pinio` and those built on it) reach ports D and E of the PIC16F18076 as pins 24..39. Four of the portable test programs are held back in the simulator (see `docs/FACTS-16F1805x.md`). Nothing has run on a real part. |
-| PIC16F13113 / 13114 / 13115 (8-pin), PIC16F13123 / 13124 / 13125 (14-pin), PIC16F13143 / 13144 / 13145 (20-pin) | PIC16 enhanced mid-range (`pic16e`) | 2K / 4K / 8K words | 256 / 512 / 1,024 bytes; no data EEPROM | **Supported (0.1.76; erratum 1.3.1 work around in 0.1.77).** Device files `devices/16F13113.toml` … `16F13145.toml` (pack `PIC16F1xxxx_DFP 1.32.471`, data sheet DS40002519D, errata DS80001115F, facts in `docs/FACTS-16F1314x.md`). The code generator is the PIC16F171xx one. The portable programs that fit the RAM and flash, `tests/exec_p16` and `tests/exec_p13` pass in the simulator on the PIC16F13145; every part builds `tests/exec_p13_parts/small.bas`. Modules: `serial2` and `eeprom` stop with `#error` (one EUSART, no data EEPROM), `dma` stops with `#error`; `pwm` offers CCP1, CCP2, PWM1 and PWM2 (channels 1..4); the 8-pin part has port A only. Nothing has run on a real part. Erratum 1.3.1 (revisions A2, A3, instruction fetch above 16 MHz) is worked around with a NOP at 0000h and at the handler start when `Clock` is above 16; `#option FetchNop = false` removes them for revision A4; an `Asm` `sleep` needs two `nop`s after it |
-| PIC16F13214 / 13215 (8-pin), PIC16F13224 / 13225 (14-pin), PIC16F13244 / 13245 (20-pin) | PIC16 enhanced mid-range (`pic16e`) | 4K / 8K words | 512 / 1,024 bytes; 256 bytes data EEPROM | **Supported (0.1.176).** Device files `devices/16F13214.toml` … `16F13245.toml` (pack `PIC16F1xxxx_DFP 1.32.471`, data sheet DS40002686B, errata DS80001213B, facts in `docs/FACTS-16F132xx.md`). The code generator is the PIC16F171xx one; the part has two EUSART, one MSSP, two 16-bit PWM modules, a 10-bit ADCC (TAD from 0.5 us), the data EEPROM, a secondary oscillator, Timer3/4 and the CLB. Library: every module is ported except `dma` (no DMA), which stops with `#error`; `serial2` uses RA2/RA1 on the 8-pin parts; `pwm`, `spi` and `i2c` refuse pins the part does not have; `timer` adds the codes of this family. The portable programs that fit the RAM and flash, `tests/exec_p16` and `tests/exec_p132` pass in the simulator on the PIC16F13245; every part builds `tests/exec_p132_parts/small.bas` and `tests/exec_p132/pins8`, `pins14` and `pins20` check the pins of each size. Nothing has run on a real part. Erratum 1.1.1 (CCP compare toggle mode does not work, no work around) concerns only a program that uses that mode. No fetch erratum, so no NOPs at the vectors. |
-| dsPIC33CK64MC105 (48-pin; the family's 28- and 36-pin parts have no device file) | dsPIC33 (16-bit, 24-bit instructions, `W0`..`W15`), `Fcy` = FOSC / 2 | 22,400 instructions (44,800 program address bytes); the device configuration (128 instructions) follows them | 8,192 bytes; no data EEPROM | **In progress: not yet "Supported" (0.1.297).** Device file `devices/DSPIC33CK64MC105.toml` (pack `dsPIC33CK-MC_DFP 1.11.412`, data sheet DS70005399D, errata DS80000910C, facts in `docs/FACTS-dsPIC33CK64MC105.md`). Integer, Boolean, Char, array, structure and string code, `Interrupt` (`Interrupt T1() … End Interrupt`; the names are the `IFSx` flag names without `IF`), `Config` by the pack's names (`Config FWDTEN = ON_SW`) and `DelayMs/DelayUs` compile and run in the MPLAB X simulator (`python3 scripts/exec-test33.py tests/exec_dspic/*.bas`, 29 programs). `Float` (the Float library over the XC-DSC soft-float routines), `Reentrant` recursion, calling C (`CFile`, `Extern`, `Export`: the XC-DSC C compiler must be installed), interrupt priorities 1 to 7 (`Interrupt T1(ipHigh)`; `ipLow` is 2 and `ipHigh` is 6 on this part) and named multi-bit register fields that lie in one byte (`OSCCON.COSC`, `CLKDIV.FRCDIV`, `IPC0.T1IP`) are generated too. Library modules ported: `intosc` (FRC, FRC with PLL 16 to 200 MHz, FRC divided), `system`, `timer` (Timer1 only), `serial` (UART1, TX RB6, RX RB7), `serial2` (UART2, TX RB5, RX RB4), `adc` (12 bits, AN0..AN15, temperature and band gap) and `flashwrite` (page of 1,024 words), and `gpio` and `pinio` (pins numbered **port * 16 + bit**, because the ports are 16 bits wide: RA0 = 0, RB0 = 16, RC0 = 32, RD0 = 48), `softserial`, `i2c` (software host on any two pins), `spi` (SPI1 through PPS), `pwm` (four PWM generators) and `onewire` (`Clock` 32 or more), with `aht30`, `oled`, `rtcc`, `rtccspi` and `epaper` on top of `i2c` and `spi`; the other modules (`lcd`, `glcd`, `pulse`, `shift` ...) build through `pinio`. `eeprom` (the part has none), `clc` and `dma` (written for the PIC18 blocks) stop with `#error`. The simulator has no ADC conversion, SPI, PWM or UART transfer model, so for those modules only the set-up was checked. Everything is checked in the simulator only: no bit was seen on a pin and nothing ran on a real part. The 28- and 36-pin parts of the family (PIC33CK32/64MC102, MC103) are not described. |
+| PIC18F27Q10 | PIC18 (8-bit), legacy instruction set (`XINST = OFF`) | 128 KB (65,536 words) | 3,359 usable bytes | **Supported.** Every library module |
+| PIC18F04Q41, 05Q41, 06Q41 (14-pin); PIC18F14Q41, 15Q41, 16Q41 (20-pin) | PIC18, legacy instruction set; vectored interrupt controller run with `MVECEN = 0` | 16 / 32 / 64 KB | 1,024 / 2,048 / 4,096 bytes; 512 bytes EEPROM | **Supported.** Ports A and C, and port B (RB4..RB7) on the 20-pin parts. Every module builds; `dma` is only on this family; `i2c` is a software host unless `#option I2c = Hardware` |
+| PIC18F23K22, 24K22, 25K22, 26K22 (28-pin); PIC18F43K22 … 46K22 (40/44-pin); the PIC18LF twins | PIC18, legacy instruction set (`XINST = ON` is refused); IPEN in `RCON` | 8 / 16 / 32 / 64 KB | 512 / 768 / 1,536 / 3,896 bytes; 256 bytes EEPROM (1,024 on the x6 parts) | **Supported (0.1.245).** No PPS: each peripheral has fixed pins (each module names them). Every module except `dma`; `intosc` reaches 64 and 32 MHz only with `Config FOSC = INTIO67` |
+| PIC16F17126 (14/16-pin), PIC16F17146 (20-pin) | PIC16 enhanced mid-range (`pic16e`) | 16K words | 2,048 bytes | **Supported.** Every module except `dma`. Not on this core yet: calling C |
+| PIC16(L)F18313 (8-pin), 18323 … 18326 (14-pin), 18344 … 18346 (20-pin) | `pic16e` | 2K to 16K words | 256 to 2,048 bytes; 256 bytes EEPROM | **Supported.** `serial2`, `dma` and `intosc` stop with `#error`; `timer` has the older Timer1 and Timer2 (no `T2Mode…`, `T2Rst…` or `Timer2StartLimit`); `pwm` channels are CCP1, CCP2, PWM5, PWM6. The power-up clock is `Config RSTOSC = HFINT32` (32 MHz) or `HFINT1` |
+| PIC16F15213, 15214 (8-pin), 15223, 15224 (14-pin), 15243, 15244 (20-pin) | `pic16e` | 2K / 4K words | 256 / 512 bytes; no EEPROM | **Supported.** Fixed clock (`intosc` only sets `OSCFRQ`); `eeprom`, `serial2` and `dma` stop with `#error` |
+| PIC16(L)F15313 … 15386 (8 to 48 pins) | `pic16e` | 2K to 16K words | 256 to 2,048 bytes; no EEPROM | **Supported.** `eeprom` and `dma` stop with `#error`, and `serial2` on the 15313/15323. The pin modules number pins 0..47 (RA = 0..7 … RF = 40..47); PPS reaches each signal on two ports only, which `pwm`, `spi`, `i2c` and `serial2` follow |
+| PIC16F18056 (28-pin), PIC16F18076 (40/44-pin) | `pic16e` | 16K words | 2,048 bytes; 256 bytes data flash used as EEPROM | **Supported.** Fixed clock; every module except `dma`; `spi` and `i2c` take pins of ports B and C; `pwm` channels are CCP1, CCP2, PWM3, PWM4; ports D and E of the 18076 are pins 24..39 |
+| PIC16F13113 … 13145 (8, 14, 20 pins) | `pic16e` | 2K / 4K / 8K words | 256 / 512 / 1,024 bytes; no EEPROM | **Supported.** `serial2`, `eeprom` and `dma` stop with `#error`; `pwm` channels are CCP1, CCP2, PWM1, PWM2. Above 16 MHz a `nop` at 0000h and at the handler start work around erratum 1.3.1 of silicon revisions A2 and A3 (`#option FetchNop = false` for A4); an `Asm` `sleep` needs two `nop`s after it |
+| PIC16F13214 … 13245 (8, 14, 20 pins) | `pic16e` | 4K / 8K words | 512 / 1,024 bytes; 256 bytes EEPROM | **Supported.** Every module except `dma`; `serial2` uses RA2/RA1 on the 8-pin parts |
+| dsPIC33CK64MC105 (48-pin) | dsPIC33 (16-bit, `W0`..`W15`), `Fcy` = FOSC / 2 | 22,400 instructions | 8,192 bytes; no EEPROM | **In progress, not yet "Supported".** See *dsPIC33CK64MC105* below |
 
-`Device = 18F27Q10` (or `PIC18F27Q10`), the PIC18-Q41 parts (`Device = 18F16Q41`, `18F04Q41` …), the PIC18(L)F2x/4xK22 parts (`Device = 18F25K22`, `18LF46K22` …), the PIC16F17126/17146, the PIC16F13113 … 13145, the PIC16F13214 … 13245, the PIC16F18313 … 18346 (also `16LF18313` … `16LF18346`), the PIC16F15213 … 15244, the PIC16F15313 … 15386 (also `16LF15313` … `16LF15386`) and the PIC16F18056 / 18076 are the values that compile today; `Device = dsPIC33CK64MC105` also compiles, but only partly supported (see its row). A device is added only
-after it has its own description file and passes its own tests, and **adding one means more than the
-description file**:
+The 8-pin parts have port A only and the 14-pin PIC16 parts no port B. No part has run a program on real hardware yet
+(see the introduction). The data sheets and errata each description follows, and the test programs run for each part,
+are in `docs/DEVICE-STATUS.md`; the state of each library module per part is in `docs/LIBRARY.md`.
 
-* a new core family needs its own code generator (PLAN §9.3);
-* every library module must be reviewed for the new part: the modules were written for the
-  PIC18F27/47Q10 and each one names registers, interrupt flags, pins and channel numbers that can differ
-  or not exist. The state of each module per device is in the table in `docs/LIBRARY.md`, "Device
-  support: work still to do". A module that is not ported must stop with `#error`, not use the
-  Q10 registers;
-* this section and that table must be updated, and the new part listed here.
+`Device = 18F27Q10` (or `PIC18F27Q10`) and the other part names of the table, written the same way, are the values
+that compile (`Device = 18F16Q41`, `Device = 18LF46K22`, `Device = 16F18346`, `Device = 16LF15386`,
+`Device = dsPIC33CK64MC105` …). A part that is not listed has no description and is `E-DEVICE`.
+
+### dsPIC33CK64MC105
+
+Integer, Boolean, Char, array, structure and string code, `Float` (over the XC-DSC soft-float routines), `Reentrant`
+recursion, calling C (`CFile`, `Extern`, `Export`; the MPLAB XC-DSC compiler must be installed), `Config` by the pack's
+names (`Config FWDTEN = ON_SW`), `DelayMs`/`DelayUs` and named register fields that lie in one byte (`OSCCON.COSC`) are
+generated. An interrupt handler is named after its source (`Interrupt T1()`, the `IFSx` flag name without `IF`) and can
+have a priority of 1 to 7 (see *Interrupts*).
+
+Library modules ported: `intosc` (FRC, FRC with PLL 16 to 200 MHz, FRC divided), `system`, `timer` (Timer1 only),
+`serial` (UART1, TX RB6, RX RB7), `serial2` (UART2, TX RB5, RX RB4), `adc` (12 bits, AN0..AN15, temperature and band
+gap), `flashwrite` (page of 1,024 words), `gpio` and `pinio` (pins numbered **port * 16 + bit**, because the ports are
+16 bits wide: RA0 = 0, RB0 = 16, RC0 = 32, RD0 = 48), `softserial`, `i2c` (software host on any two pins), `spi` (SPI1
+through PPS), `pwm` (four PWM generators) and `onewire` (`Clock` 32 or more), with `aht30`, `oled`, `rtcc`, `rtccspi`
+and `epaper` on top of `i2c` and `spi`; the other modules (`lcd`, `glcd`, `pulse`, `shift` …) build through `pinio`.
+`eeprom` (the part has none), `clc` and `dma` stop with `#error`. The simulator has no ADC conversion, SPI, PWM or UART
+transfer model, so for those modules only the set-up was checked. `-g` adds no debug information on this part yet.
+The family's 28- and 36-pin parts (PIC33CK32/64MC102, MC103) have no description.
 
 Every register and register bit of the device is available by its pack name (`PORTB`, `LATA`,
 `T0CON0`, `PIE0.5`, `SSP1CON1.SSPEN` ...), case-insensitively. A program or library module can ask
@@ -98,19 +152,21 @@ whether the chosen device has a register or bit field with `#if _has(REG)` / `#i
 ## Running the compiler
 
 ```
-basil [--check] [--explain CODE] [-S] [--report] [-O0] [-g] [-o OUT.hex] [-D NAME] [-L LIBDIR]
-       [--devices DIR] [--pic-as PATH] [--version] [--help] <program.bas>
+basil [--check] [-S] [--report] [-O0] [-g] [--dual] [--keep-vars] [-o OUT.hex] [-D NAME] [-L LIBDIR]
+      [--devices DIR] [--pic-as PATH] [--dfp DIR] [--xc8-cc PATH] [--packs DIR] <program.bas>
+basil --explain CODE | --doctor | --version | --help
 ```
 
 | Option | Meaning |
 |---|---|
-| *(none)* | Compile, assemble and link. Writes `prog.hex`, `prog.S` (assembly), `prog.map`. |
+| *(none)* | Compile, assemble and link. Writes `prog.hex`, with `prog.S` (the assembly), `prog.lst` (the assembly with addresses, the BASIC line of each statement and the BASIC names of the variables; on the dsPIC33 a copy of the assembly), `prog.map` and `prog.elf` beside it. On the PIC18 a program that calls C writes `prog_basil.S` instead of `prog.S` (the C compiler names its own object after the output file) and the generated `prog_cstub.c` (see *Calling C*). A folder named by `-o` is made if it does not exist. |
 | `--check` | Front end only (syntax, types, declarations). No output files. Fast. |
 | `--explain CODE` | Explain a diagnostic code (`E-TYPE`, `W-NARROW`, ...), with an example program and its fix for the common ones. |
 | `-S` | Stop after writing the assembly (`prog.S`). |
 | `--report` | Also print words per routine and every RAM object. Each routine also shows a static cycle count in brackets: every instruction counted once (a loop is one pass), with every branch and skip falling through, then `..` with every one taken (`[168..180 cycles]`). A routine that calls others also shows `with calls`, the same count with each called routine's whole count added once per `call` instruction (`[20 cycles, 154..160 with calls]`); `recursive` marks a routine that can reach itself (the closing call adds nothing). Under the routine, each loop (a branch back to an earlier label) is listed. A counter loop whose count is a constant set just before it (`movlw N`, `movwf R`, `decfsz R, f`, `bra`, or `clrf R` for 256: what `DelayMs` and `DelayUs` with a constant are made of) shows `n passes, c cycles in all`, and all its passes are counted in the routine's figures, so `DelayMs(500)` reports the cycles it takes (8000000 at 64 MHz, as basil-sim counts). Any other loop shows its cost a pass with `count unknown`, is counted once, and adds `n loops counted once` to the routine's brackets: the trip count is a run-time figure and is not guessed, so such a routine's figure is a lower bound. `n not counted` marks instructions the cycle table does not know and calls to no known routine. Not a run time. |
 | `--keep-vars` | Keep stores to variables that nothing reads (the optimiser normally drops them), so a test can inspect them in RAM. A `Volatile` variable is always kept. |
-| `-g` | Debug build: adds line, variable and routine information to `prog.elf` for a debugger (see Debugging). The hex file is identical to a build without it. |
+| `-g` | Debug build: adds line, variable and routine information to `prog.elf` for a debugger (see Debugging). The hex file is identical to a build without it. No effect on the dsPIC33 yet. |
+| `--dual` | Two builds in one run: the optimised release (`prog.hex` and its files, or the `-o` name) and an unoptimised debug build that keeps every variable (`-O0 -g --keep-vars`), written beside it as `prog_debug.hex`, `prog_debug.elf`, `prog_debug.S`, `prog_debug.lst` and `prog_debug.map`. Any `-O…`, `-g` and `--keep-vars` given are replaced by these; the other options apply to both builds. |
 | `-O0` | No optimisation (the test suite builds everything both ways and compares). `-O1`, `-O2`, `-Os` are accepted and mean "optimise" (the default). |
 | `-o FILE` | Output hex path. |
 | `-D NAME` | Define a preprocessor name (visible in every file). |
@@ -119,6 +175,7 @@ basil [--check] [--explain CODE] [-S] [--report] [-O0] [-g] [-o OUT.hex] [-D NAM
 | `--pic-as PATH` | The `pic-as` assembler (otherwise `$BASIL_PICAS`, then `pic-as` on `PATH`, then the newest XC8 install). |
 | `--dfp DIR` | The device pack's `xc8` folder (otherwise `$BASIL_DFP`, then `~/.mchp_packs/Microchip` and MPLAB X's packs; the newest installed version of the pack is used, with a warning, when the named one is missing). |
 | `--xc8-cc PATH` | The `xc8-cc` C compiler (otherwise `$BASIL_XC8CC`, then the XC8 install of `pic-as`). |
+| *(dsPIC33)* | A dsPIC33 program is assembled and linked by `xc-dsc-gcc` of MPLAB XC-DSC: `$BASIL_XCDSC`, then `xc-dsc = PATH` in the settings file, then `PATH`, then the newest install under `/opt/microchip/xc-dsc` (`C:\Program Files\Microchip\xc-dsc` on Windows, `/Applications/microchip/xc-dsc` on macOS). There is no command-line flag for it. The pack folder is the pack's `xc16` folder (`--dfp`, `$BASIL_DFP`, or found as for the other packs). |
 | `--packs DIR` | An extra folder holding packs as `<pack>/<version>/xc8` (repeatable; also `$BASIL_PACKS`). |
 | `--doctor` | Show the pic-as, xc8-cc and pack folders found, which of the device packs the supported parts need are installed (`ok`, `older`, `MISSING`), and a one-line test build for a part of each installed pack; ends with `ready: yes`, `partly` or `no`. Exit 1 unless ready (a missing pack for some parts is `partly`, exit 0). |
 | `--version`, `-V` | Print the version. |
@@ -137,6 +194,7 @@ pic-as = /opt/microchip/xc8/v4.00/pic-as/bin/pic-as
 xc8-cc = /opt/microchip/xc8/v4.00/bin/xc8-cc
 dfp    = /path/to/pack/xc8
 packs  = /extra/folder/of/packs
+xc-dsc = /opt/microchip/xc-dsc/<version>/bin/xc-dsc-gcc
 ```
 
 Order of precedence: flag, environment variable, settings file, automatic search. `basil --doctor` shows the
@@ -163,17 +221,26 @@ ready: yes, every supported part can be built
   `ready: no` (exit 1: no `pic-as`, no usable pack or a failed self-test).
 * `BASIL_DFP` and `--dfp` name one pack folder, so with either set doctor treats every pack as found there.
 
-`lib/` and `devices/` are found by looking in the source file's folder and then each parent folder
-(only the nearest of each is used), so keep programs inside the repository (for example
-`my_src/`) or pass `-L` and `--devices`.
+Library modules (`Include`) and device descriptions are looked for in this order: the folders given with `-L` and
+`--devices`; then the nearest folder called `lib` (and `devices`) in the program's own folder or one of its parents
+(only the nearest one); then the copies of the library and the device descriptions built into `basil` itself, which
+it writes once to a cache folder (`$XDG_CACHE_HOME/basil`, or `~/.cache/basil`, or the system's temporary folder when
+there is no home folder). A program anywhere on the disk therefore
+builds with the built-in modules, and a project can carry changed or extra modules in its own `lib/` folder. An
+`Include` is also looked for in the including file's own folder first (see *Modules and Include*).
 
 After a successful build the compiler prints the program size and a bar of flash and RAM used
 against the device (colour only on a terminal, and not when `NO_COLOR` is set):
 
 ```
-Program: 28 words (56 bytes)
-basil: blink.bas -> blink.hex (28 words, 56 bytes)
+basil: blink.bas -> blink.hex (36 words, 72 bytes)
+PIC18F27Q10:
+  Flash █░░░░░░░░░░░░░░░░░░░░░░░      72 / 131072 bytes  (0.1%)
+  RAM   █░░░░░░░░░░░░░░░░░░░░░░░       3 / 3359 bytes  (0.1%)
 ```
+
+On a PIC16 or dsPIC33 part the size is in words (program memory is counted in instructions there). `--report` adds a
+`Program: … words` line, the words and cycles of each routine and the address of every RAM object.
 
 Errors print as `file:line:col: error[CODE]: message`, with the source line and a caret. Several
 errors are reported per run. Exit status is non-zero if any error was reported.
@@ -265,7 +332,7 @@ in terms of the BASIC source:
   also known by its BASIC name (`ticks`), so command-line debuggers can find it.
 
 `-g` changes nothing in the generated code: the hex file is byte-identical with and without it (checked
-over the whole `tests/exec` suite). A build without `-g` carries none of this information.
+over all the test programs). A build without `-g` carries none of this information.
 `prog.hex` and `prog.elf` are written next to the source (or beside `-o`).
 
 The Basil simulator (`basil-sim`, `basil-sim-gui`) reads `prog.elf` beside `prog.hex` (or one folder up when the
@@ -295,8 +362,7 @@ basil-sim prog.hex --trace 1000-1100 --trace-regs WREG,STATUS   # every instruct
 * The simulator is checked against the data sheets and, where one was possible, against MPLAB X's `mdb`; it has not
   been compared with silicon. A peripheral without a model is plain storage, and the run ends with a
   `note: unmodelled SFRs touched:` line naming the registers the program used.
-* `scripts/exec-test.py` uses it for the PIC18 programs of `tests/exec` (about 45 s for the whole set, against
-  minutes in `mdb`); the PIC16 parts and anything the model does not cover run in `mdb` (`--engine mdb`).
+* It runs much faster than `mdb`, which is why the test suite uses it for the PIC18 programs.
 * Its own manual is `picsim/docs/MANUAL.md` (options, the stimulus file, what is modelled).
 
 ### Debugging in the editor with `basil-sim-dap`
@@ -326,8 +392,8 @@ simulation only: nothing here talks to a programmer or a chip.
   so use Pause.
 * Cycle counts are the simulator's. They follow the data sheets and agree with `mdb` on the test suite, not with silicon;
   a peripheral without a model is plain storage (the same caveat as `basil-sim`).
-* `scripts/test_dap.py` (`BASIL_SIM=1 cargo test --release --test backend debug_adapter_session_in_simulator`) drives the
-  adapter through a breakpoint, call stack, variable reads and stepping on a PIC18 and a PIC16 part.
+* The test suite drives the adapter through a breakpoint, the call stack, variable reads and stepping on a PIC18 and a
+  PIC16 part.
 * Debugging on the chip itself is a separate route, through the MPLAB extension (`mplab-core-da`, see `vscode-extension/README.md`).
 
 ### Debugging with the MPLAB X simulator (`mdb`)
@@ -447,12 +513,17 @@ A `Proc ... EndProc` flat/procedural layout is accepted (see *Procedures*).
   with `TRISA`; `W-REGNAME`).
 * **Reserved words** cannot be names (`E-RESERVED`). Notable ones that catch people out: `Inc`,
   `Dec`, `High`, `Low`, `Input`, `Output`, `Toggle`, `Clock`, `Device`, `Type`, `Result`, `Step`,
-  `Next`, `Event`, `Loop`, `Do`, `Symbol`, `Proc`, `Declare`. The full list is in `src/lexer.rs`
-  (`KEYWORDS`).
+  `Next`, `Event`, `Loop`, `Do`, `Symbol`, `Proc`, `Declare`. The full list, in any letter case:
+  `Absolute`, `Access`, `AddressOf`, `And`, `As`, `Asm`, `Bit`, `BitOf`, `Boolean`, `Bound`, `Break`, `ByRef`, `ByRefConst`, `Byte`, `ByVal`, `Case`, `Char`, `Clear`, `Clock`, `Compound`, `Config`, `Const`, `Continue`, `Dec`, `Declare`, `DelayMS`, `DelayUS`, `Device`, `Dim`, `Disable`, `Do`, `Else`, `ElseIf`, `Enable`, `End`, `EndIf`, `EndProc`, `EndSelect`, `Event`, `Exit`, `ExitProc`, `False`, `Float`, `For`, `Function`, `GoSub`, `GoTo`, `High`, `If`, `Inc`, `Include`, `Inline`, `Input`, `Integer`, `Interrupt`, `LongInt`, `LongWord`, `Loop`, `Low`, `Mod`, `Module`, `Next`, `NoInline`, `Not`, `Null`, `Or`, `Output`, `Private`, `Proc`, `Program`, `Public`, `Reentrant`, `Repeat`, `Restore`, `Result`, `Return`, `Save`, `Select`, `ShortInt`, `Static`, `Step`, `String`, `Structure`, `Sub`, `Symbol`, `Terminate`, `Then`, `To`, `Toggle`, `True`, `Type`, `Until`, `Volatile`, `Wend`, `While`, `Word`, `Xor`. The type names `SByte`, `SWord`, `Dword` and `Long` are reserved as well (they are the
+  alternative spellings of `ShortInt`, `Integer`, `LongWord` and `LongInt`). Words such as `Left`, `Mid`, `Str`, `Val`,
+  `Abs`, `Min`, `Max`, `Sin` and `Tern` are not reserved: they name built-in routines that a program's own declaration
+  of the same name replaces.
 * **Labels**: `name:` as the first thing on a line with nothing after the colon. Labels are local to the
   routine (or to the top-level code) and must be unique there. Jump with `GoTo name`.
-* **Comments**: `'` or `//` to end of line; `(* ... *)` or `{ ... }` for blocks (these nest inside
-  each other, but not themselves with mixed closers).
+* **Comments**: `'` or `//` to end of line; `(* ... *)` or `{ ... }` for blocks. Block comments nest: a `{` or `(*`
+  inside a comment opens a further comment that needs its own `}` or `*)`, and each opener is closed by its own kind
+  (`{ a (* b *) c }`). A block comment that is still open at the end of the file is `E-LEX`, with a note at the opener.
+  A comment opener inside a string is text.
 * **Several statements on one line**: separate with `:`.
 * **Line continuation**: end a line with a space and `_`.
 
@@ -460,15 +531,18 @@ A `Proc ... EndProc` flat/procedural layout is accepted (see *Procedures*).
 
 | Form | Example | Notes |
 |---|---|---|
-| Decimal | `100` | |
+| Decimal | `100` | up to 4294967295 (the largest `LongWord`); a larger literal is `E-CONST-RANGE` |
 | Hexadecimal | `$FF`, `0xFF` | `0x` or `0X`; digits in either case |
 | Binary | `%1010`, `0b1010` | `0b` or `0B` |
-| Floating point | `3.14`, `1.0e3`, `1.5E-2` | |
+| Floating point | `3.14`, `1.0e3`, `1.5E-2` | a digit on both sides of the point; the exponent is optional. `.5`, `5.` and `1e3` are not floating-point literals: write `0.5`, `5.0` and `1.0e3` |
 | Character | `"A"` | a Char, or a one-character String, by context |
-| Character code | `#65`, `#13 + #10` | Char with the given code; can be concatenated |
-| String | `"Hello"` | up to 255 characters |
+| Character code | `#65`, `#$41`, `#0x41`, `#%1000001`, `#13 + #10` | Char with the given code, 0 to 255, in any of the number forms; can be concatenated |
+| String | `"Hello"` | up to 255 characters, on one line. There is no escape character: a string cannot contain `"`; build it with a character code (`"say " + #34 + "hi" + #34`). Control characters the same way (`"line" + #13 + #10`) |
 | Booleans | `True`, `False` | |
 | `Null` | `Null` | string terminator / empty string |
+
+A negative number is the unary minus applied to a literal (`-5`); a literal on its own takes the narrowest type that holds
+its value and adapts to the type it meets (see *Operators and expression typing*).
 
 ## Variables and types
 
@@ -512,7 +586,9 @@ unsigned `Long`. There is no 24-bit type; 24 bits is only used inside the compil
 `Byte(x)`, `Word(x)`, `Integer(x)`, `LongWord(x)`, `LongInt(x)`, `ShortInt(x)`, `Float(x)`,
 `Boolean(x)`, `Bit(x)`, `Char(x)`, and the alternative spellings `SByte(x)`, `SWord(x)`, `Dword(x)`,
 `Long(x)`. A constant that does not fit the target type is an error (`E-CONST-RANGE`). Conversion
-to `String` is not supported. Float to integer truncates toward zero.
+to `String` is not supported. Float to integer truncates toward zero. The expression inside a conversion is worked out
+at its own width first: `Word(b1 * b2)` of two `Byte`s multiplies at 8 bits and widens the low byte, so write
+`Word(b1) * b2` for the 16-bit product. Details under *Conversions* in section 2.
 
 ### `Static` locals
 
@@ -768,12 +844,13 @@ Oddities to know about:
   (`Str` of 65535 into a `String(3)` gives `655`). Neither handles a `Float`.
 * A concatenation passed as an argument is built in a hidden String of its full size (at most 255).
 
-Assignments are cut off at the declared size and always terminated with `Null`. There is no run-time
-bounds check on `s(i)`. String literals live in program memory and are read with `TBLRD`.
+Assignments are cut off at the declared size and always terminated with `Null`. An index `s(i)` chosen at run time
+is not checked unless `#option BoundsCheck = true` is set; then an index past the end is taken as `n`, the position of
+the terminating `Null` of a full `String(n)` (see *Options*). String literals live in program memory and are read with `TBLRD`.
 A `String` parameter is `ByRef` (size must match the callee's `String(n)` exactly), `ByRefConst`
 (any size, also accepts a literal, a concatenation or a function result) or `ByVal` (any size, cut off at the parameter's size).
 
-`Len(s)` is in the `strings` module (`Include "strings"`; see its section). `Left`, `Mid`, `Right`, `ToUpper`, `ToLower`, `Str` and `Val` are built in (below). Not supported: `Print`. Output of text is done by the library routines
+`Len(s)` is in the `strings` module (`Include "strings"`; see its section). `Left`, `Mid`, `Right`, `ToUpper`, `ToLower`, `Str` and `Val` are built in; each has an entry under *Strings* in section 2. Not supported: `Print`. Output of text is done by the library routines
 (`SerialWrite`, `LcdWrite`, `OledWrite`).
 
 ### Structures and unions
@@ -908,6 +985,10 @@ Highest precedence first:
   (`#if not _clock = 64` means `not (_clock = 64)`), and there is no `Xor`. See [Preprocessor](#preprocessor).
 * `And`, `Or`, `Xor`, `Not` are **logical** on Booleans and **bitwise** on integers. Mixing a
   Boolean and a number is an error (`E-MIX`). Conditions short-circuit left to right.
+* **Order of evaluation.** Operands are worked out left to right, so in `g + F()` the value of `g` is read before `F`
+  runs. In an assignment the value on the right is worked out first and the target's index after it: in
+  `a(i) = F()`, a change that `F` makes to `i` decides the element written. A String or structure function result
+  inside a larger statement is the exception: it is made before the statement (see *Strings*, oddities).
 * **C-style spellings.** `&` and `&&` read as `And`, `|` and `||` as `Or`, `^` as `Xor`, and `~` and `!` as
   `Not`, with the same precedence and typing as the words. `&&` is not a separate operator from `&`: on
   integers both are bitwise, on Booleans both are logical (so `a && b` on two Bytes is `a And b`, not a
@@ -916,13 +997,19 @@ Highest precedence first:
 * **Evaluation width.** An integer expression is evaluated at the width of its widest operand or its
   target, whichever is larger, and no wider. `B3 = B1 + B2` is an 8-bit add that wraps; `W = B1 * B2`
   is a full 16-bit product (hardware 8 x 8 multiply). A comparison is evaluated at the wider of its
-  two sides.
+  two sides. A constant with an integer `Not` in it follows the same rule: `W = Not 0` is $FFFF, as
+  `W = Not Z` is for a `Byte` `Z` of 0, and so is `Const M As Word = Not 0` (an untyped `Const N = Not 0`
+  is a `Byte`, 255; a conversion such as `Word(Not 0)` starts its own width, 255). Stored into a `Float` the integer
+  side keeps its own width (`F = Not 0` is 255.0); compared with a `Float` it is worked out at 32 bits, so
+  `G < Not 0` and `G < Not Z` are both True for `G` = 1000.0.
 * **Mixing signedness.** Signed and unsigned operands of the same width cannot be combined without a
   conversion (`E-SIGN`); a narrower unsigned operand is widened safely; a narrower signed operand
   against a wider unsigned one is rejected. Unary minus on an unsigned variable widens to the next
   signed type.
 * **Narrowing.** A constant that does not fit is an error; a non-constant narrowing is the warning
-  `W-NARROW` (error under `#option Strict = true`).
+  `W-NARROW` (error under `#option Strict = true`). A number stored in a `Bit` (variable, array element,
+  `Bits(1)` field, bit of a variable or register) keeps its low bit: 2 stores 0, 3 stores 1. For "any
+  non-zero value" store a comparison through a Boolean: `bt = Bit(x <> 0)`.
 * **Division and `Mod`** truncate toward zero; `Mod` takes the dividend's sign. Divide by zero at run
   time gives an all-ones quotient (-1 for a signed type) and the dividend as remainder; in a constant expression it is an
   error. A division by a power-of-two constant becomes a shift. A constant multiplier becomes shifts
@@ -970,6 +1057,11 @@ EndProc
   String of any size is accepted and cut off at the parameter's size). A `ByVal` array is not allowed, and a
   `String` or structure parameter has no default value.
 * A default value is allowed only on a trailing `ByVal` parameter, and must be a constant.
+* **`ByRef` arguments may be the same variable.** Two `ByRef` parameters can name one variable (`Swap(a, a)`), and a
+  `ByRef` parameter can name a global the routine also uses by its own name. Every read and write goes to the caller's
+  variable, so a change through one name is seen through the other. A `String` assigned through a `ByRef` parameter
+  whose right side may read the same string (`p = "<" + q`, or `p = "<" + g` when the argument is `g`) is built in a
+  hidden copy first, so the text is not overwritten before it is read.
 * A function returns a scalar, a structure or a `String` (not an array). A structure or String result is left in the
   function's frame and copied out at once, so it can be used as the whole right side of an assignment
   (`p = MakePoint(3)`, `s = Name(1)`), as a `+` operand in a String assignment (`s = "<" + Name(1) + ">"`), as an argument
@@ -1066,7 +1158,16 @@ no parameters, no result, and is never called by name.
   name without `IF`). Without a priority it runs at the reset priority 4. `Interrupt T1(5)` (a constant from 1 to 7; `ipLow` is 2 and `ipHigh`
   is 6 on this part) makes the start-up code write 5 to `IPC0.T1IP`, and a handler of a higher priority then interrupts one of a lower priority
   (same priority does not nest). `Enable` and `Disable` set and clear `INTCON2.GIE` for all of them.
-* The 18F27Q10 has fixed vectors. A handler is not attached to its vector until `Enable` commits it.
+* **PIC18F27Q10 and PIC18(L)F2x/4xK22.** Two fixed vectors: high priority at 0008h and low priority at 0018h
+  (DS40002043F 15.3, DS40001412H 9.3). With one handler the compiler leaves priorities off (`IPEN` = 0) and the handler
+  takes every interrupt. `IPEN` is in `INTCON` on the Q10 and in `RCON` on the K22; the compiler sets it for you.
+* **PIC18-Q41.** The vectored interrupt controller is used with `MVECEN = OFF` (the default; `MVECEN = ON` with a
+  handler is `E-CONFIG`), which gives the same two vectors, 0008h and 0018h (DS40002214G 11.3.3). `IPEN` is in `INTCON0`.
+* **PIC16 enhanced mid-range.** One interrupt vector, 0004h (DS40002343F 9.1 for the PIC16F171xx), and no priorities:
+  a program has at most one handler, written without a priority. A second handler is `E-BACKEND`.
+* A handler is not attached to its vector until `Enable` commits it.
+* **Variables shared with a handler must be `Volatile`** (see *`Volatile` variables*): otherwise the main program may
+  keep a copy of one in a register and never see the handler's change, as in a `While ticks < 10` loop.
 * Library modules never declare an `Interrupt`; they set up peripherals and read flags, and your
   program writes its own handler.
 * A handler declares its own locals, which have their own storage and are never overlaid with
@@ -1098,6 +1199,43 @@ source is the program's job, in this order:
 `Disable` does not remove the handler from its vector; `Enable` can turn it back on. Enabling two
 handlers of the same priority is an error (`E-ENABLE`). Clearing the global bit inside a handler is
 undone by the return from it.
+
+### A complete example
+
+A Timer0 tick every 4 ms on the PIC18F27Q10 at 64 MHz, counted by the handler; the main program waits for ten ticks.
+The register and bit names are those of the data sheet (DS40002043F chapter 19 for Timer0, 15.13 for `PIR0`/`PIE0`).
+
+```basic
+Program Tick
+Device = 18F27Q10
+Clock = 64
+Config FEXTOSC = OFF, RSTOSC = HFINTOSC_64MHZ, WDTE = OFF, LVP = ON
+
+Volatile Dim ticks As Byte          ' shared with the handler: Volatile
+
+Interrupt Timer0Tick()
+    PIR0.TMR0IF = 0                 ' clear the source's flag first
+    Inc(ticks)
+    If ticks = 10 Then
+        T0CON0.T0EN = 0             ' stop the timer after ten periods
+    End If
+End Interrupt
+
+T0CON1 = $48                        ' clock FOSC/4 (T0CS = 010), prescaler 1:256 (T0CKPS = 1000)
+TMR0H = 249                         ' 8-bit mode: TMR0L counts 0..249, so a period is 250 counts = 4 ms at 64 MHz
+PIR0.TMR0IF = 0                     ' 1. no stale request
+PIE0.TMR0IE = 1                     ' 2. this source may interrupt
+T0CON0 = $80                        ' 3. T0EN = 1, 8-bit mode, postscaler 1:1
+Enable(Timer0Tick)                  ' 4. attach the handler, set the global enables
+While ticks < 10
+Wend
+Disable(Timer0Tick)
+```
+
+FOSC/4 is 16 MHz, so the timer counts at 62.5 kHz and 250 counts take 4 ms. In the simulator the program reaches its
+end after 640,030 instruction cycles, 40.0 ms, optimised and at `-O0` (it is one of the test programs). On another part
+the Timer0 flag and enable bits sit in other registers (`#if _has(PIR3.TMR0IF)` tells them apart), and the `timer`
+module's `Timer0…` routines set the timer up by name.
 
 ### Context saving
 
@@ -1190,7 +1328,7 @@ End Event
   Assign again to change the handler at run time.
 * **Comparing.** `=` and `<>` compare two event variables of one type, or a variable and a handler
   name: `If OnTick = Beep Then ...`. Nothing else compares (`<`, `>` and so on are `E-TYPE`).
-* **Arrays.** `Dim Table(4) As TEvent` makes five event variables, called through an index:
+* **Arrays.** `Dim Table(4) As TEvent` makes four event variables, `Table(0)` to `Table(3)`, called through an index:
   `Table(i)()` or, with arguments, `Table(i)(3)`. An array of events starts empty: assign its elements one by one
   (`Table(0) = Beep`); an initialiser list is refused (`E-DIM`). Unassigned elements do nothing.
 * A variable of an event type holds **one byte**: 0 for none, otherwise the number of a handler. It
@@ -1291,16 +1429,42 @@ additions.
 ## Modules and Include
 
 ```basic
-Module Name
-    Public Sub Hello()
-    End Sub
-    ' statements here are start-up code, run before the main program
+Module Sensors                     ' the name must match the file name, sensors.bas
+Include "i2c"                      ' a module includes what it uses itself
+
+Public Const SensorAddr = $38
+Public Dim lastReading As Word
+Dim retries As Byte                ' Private (the default): only this file sees it
+
+Public Function SensorRead() As Word
+    Result = lastReading
+End Function
+
+retries = 3                        ' statements: start-up code, run before the main program
 ```
 
-`Include "name"` loads `name.bas` from the including file's folder, then the project `lib/` folder,
-then any `-L` folder, once per compile. Only `Public` names are visible. Call as `Name.Routine()`
-or by the bare routine name when unambiguous. The spelling of a module's own name is what you write
-after the `.`: `Include "serial"` then `Serial.SerialInit(115200)`.
+* **Finding the file.** `Include "name"` loads `name.bas`, looking first in the folder of the file that includes it,
+  then in the `-L` folders, then in the nearest `lib/` folder of the program, then in the modules built into `basil`
+  (see *Running the compiler*). The name must match the file name's letter case exactly, on every system.
+* **Once per program.** A module included by several files is loaded once, and so is an identical copy of it in
+  another folder (a project `lib/` that repeats a built-in module), provided its own includes resolve to the same
+  modules. A program that uses `Float` gets the `floatlib` module without including it.
+* **Errors.** A missing file, a module that includes itself (directly or through others), a file whose `Module` name
+  differs from the file name, and a `Program` file named in `Include` are `E-INCLUDE`.
+* **What is visible.** Only `Public` declarations (constants, variables, structures, routines) are visible to
+  the including file; everything is `Private` by default. Use a name bare (`SensorRead()`) or qualified with the module
+  name (`Sensors.SensorRead()`, written with the module's own spelling). A `Private` name used from outside is
+  `E-PRIVATE`. When two included modules both declare a public name, the bare name is `E-AMBIG` and must be qualified:
+  `serial` and `serial2` both declare `FoscHz`, so with both included write `Serial.FoscHz`.
+* **Includes are not inherited.** Each file includes the modules it uses: a module does not see the modules the main
+  program includes, and the main program sees only the modules it includes itself (the message for a missing one
+  names the module to include).
+* **Start-up code.** The statements of each module run before the main program, a module's own included modules first,
+  then in the order of the `Include` lines. They are the place for a module's set-up that needs no arguments.
+* **Preprocessor names.** A `#define` or `#constant` applies to its own file only; `-D NAME` on the command line is seen
+  by every file. The predefined names (`_clock`, `_device`, `_has(…)` …) come from the main program's header, so a
+  module can test them before it declares anything.
+* **Order.** In a module, as in a program: includes, then declarations, then routines, then statements (`E-ORDER`).
 
 ## Device, Clock, Config
 
@@ -1561,10 +1725,10 @@ also be called from Basic as usual.
 
 | Directive | Notes |
 |---|---|
-| `#define NAME [value]`, `#undefine NAME` | scoped to the file that defines them (only `-D` names are shared). A value is an expression that `#if` can use (`#define Level 3`, then `#if Level > 2`); it does not become a program constant, use `#constant` for that |
+| `#define NAME [value]`, `#undefine NAME` | scoped to the file that defines them (only `-D` names are shared). A value is an expression that `#if` can use (`#define Level 3`, then `#if Level > 2`); it does not become a program constant, use `#constant` for that. **There is no text substitution**: a `#define` name written in the program is not replaced by its value (it is an ordinary, probably undeclared, name there). A value that is not an expression (`#define LED RB3`) only defines the name |
 | `#constant Name = expression` | a compile-time value: `#if` can test it, and the line becomes `Const Name = value` so the program can use it. The expression may use numbers, `True`/`False`, text in quotes, `_clock` and the other predefined names, earlier `#define` / `#constant` names, `+ - * / mod << >>` and parentheses. Defining the same name again with another value is an error. Whole numbers divide as integers (`7 / 2` is 3), shifts bind looser than `+ -`. The line becomes a `Const` declaration, so put a `#constant` after `Device`, `Clock`, `Config` and the `Include` lines |
 | `#ifdef`, `#ifndef`, `#else`, `#endif` | |
-| `#if`, `#elseif`, `#else`, `#endif` | expressions with numbers, `#constant` / `#define` names, arithmetic (`+ - * / mod << >>`), `_clock`, `_device`, `_has(REG)` (true when the device description defines that register, or with `REG.FIELD` that bit field, any letter case: `#if _has(ANSELB)`, `#if _has(OSCFRQ.HFFRQ)`; `_ram` and `_eeprom` are the part's usable data RAM and data EEPROM in bytes (`_eeprom` is 0 on the PIC16F13145 family); the older (legacy) field names of a register count too: `_has(ADREF.ADPREF)` is true on the PIC18-Q41, whose field is `PREF`), `= <> < > <= >=` (also `==`, `!=`), `in (a, b, ...)`, `not`, `and`, `or`, parentheses. A device name is written bare: `#if _device = 18F27Q10` |
+| `#if`, `#elseif`, `#else`, `#endif` | expressions with numbers, `#constant` / `#define` names, arithmetic (`+ - * / mod << >>`), `_clock`, `_device`, `_has(REG)` (true when the device description defines that register, or with `REG.FIELD` that bit field, any letter case: `#if _has(ANSELB)`, `#if _has(OSCFRQ.HFFRQ)`; `_ram` and `_eeprom` are the part's usable data RAM and data EEPROM in bytes (`_eeprom` is 0 on the PIC16F13145 family); the older (legacy) field names of a register count too: `_has(ADREF.ADPREF)` is true on the PIC18-Q41, whose field is `PREF`), `= <> < > <= >=` (also `==`, `!=`), `in (a, b, ...)`, `not`, `and`, `or`, parentheses. Numbers are written as in the program: decimal, `$FF` or `0xFF`, `%1010` or `0b1010`, and decimals such as `2.5` (a `%` right after a value is `mod`). A device name is written with or without its `PIC`: `#if _device = 18F27Q10`, `#if _device in (PIC16F18346, 16F18326)`, `#if _device = dsPIC33CK64MC105`. A name that is neither defined nor predefined is an error in `#if`; test it with `#ifdef` |
 | `#error "text"`, `#warning "text"` | |
 | `#option Name = value` | a compiler setting for the whole program; the names and values are listed under [Options](#options) below |
 
@@ -1574,7 +1738,9 @@ also be called from Basic as usual.
 `_usart` (`RCnSTA` or `UnCON0` registers), `_mssp` (`SSPnCON1`), `_ccp` (`CCPnCON`), `_comparator` (`CMnCON0`),
 `_flash_write` (true with `NVMCON1`), `_usb` (1 with a `UCON`), `_eccp` (`ECCPnCON`), `_adres` (ADC result bits: 10 on the Q10, 12 on the Q41; undefined for other devices), `_opt` (0 for an `-O0` build, 1 otherwise; the `softserial` module uses it because its bit times count instruction cycles). `Declare Name = value` (any name but `Xtal`; a
 number, text or True/False expression) is a `Const`, as `#constant`; any other value is `E-UNSUPPORTED`.
-Directives inside `(* *)` or `{ }` comments are ignored.
+Directives inside `(* *)` or `{ }` comments are ignored. A directive line may end with a `'` or `//` comment (a `'` or
+`//` inside a quoted text value is part of the text). A directive must be the first thing on its line (blanks may come before it), and the lines
+of an `Asm` block are never read as directives. A `#if` without its `#endif` is `E-PP` at the end of the file.
 
 ### Options
 
@@ -1695,7 +1861,7 @@ followed by the lines shown. `Dim` lines come first, as the language requires.
 
 ---
 
-The commands are in categories, each alphabetical: Branching and loops; Compiler and assembler; Delays; General; Math; Pin input and output. (The categories follow the original compiler's manual where a command has a counterpart.) Commands that need a library module are in section 3.
+The commands are in categories, each alphabetical: Branching and loops; Compiler and assembler; Conversions; Declarations; Delays; General; Math; Pin input and output; Strings. (The categories follow the original compiler's manual where a command has a counterpart.) Commands that need a library module are in section 3.
 
 ---
 
@@ -1871,10 +2037,12 @@ For variable = start To end [Step constant]
     ...
 Next
 ```
-**Overview** `variable` must be an integer variable (not `Float`, not a bit). `end` is evaluated once.
-`Step` must be a constant; a negative `Step` counts down. After a loop that ran, the variable holds
-the last value it took. The variable must not be changed inside the loop (`E-LOOPVAR`). A `Byte`
-loop to 255 is safe (it does not wrap forever).
+**Overview** `variable` must be an integer variable (not `Float`, not a bit). `start` and `end` are evaluated once,
+before the first pass. `Step` must be a constant other than 0 (`E-FOR`); a negative `Step` counts down. A loop whose
+`start` is already past `end` (above it, or below it for a negative `Step`) runs no pass and leaves the variable at
+`start`. After a loop that ran, the variable holds the last value it took (not one step beyond). The variable must
+not be changed inside the loop (`E-LOOPVAR`). A loop to the top of the variable's range is safe: a `Byte` loop to 255
+ends after 255 and does not wrap round to 0, and `For b = 5 To 0 Step -1` ends after 0.
 
 **Example 1**
 ```basic
@@ -2067,9 +2235,12 @@ Select expression
         ...
 EndSelect
 ```
-**Overview** `Select` takes an integer expression. Case values are constants; a case can be a list, a
-range (`lo To hi`) or a relation (`< v`, `> v`, ...). Overlapping cases are an error
-(`E-CASE-OVERLAP`); an `Else` that can never run is the warning `W-CASE-ELSE`.
+**Overview** `Select` takes an integer or `Char` expression, evaluated once. Case values are constants that fit the
+subject's type (`E-CONST-RANGE` otherwise); for a `Char` subject they are one-character strings or character codes
+(`Case "A" To "Z"`, `Case #13`). A case can be a list, a range (`lo To hi`; an empty range such as `5 To 1` is
+`E-CASE-RANGE`) or a relation (`< v`, `> v`, `<= v`, `>= v`, `<> v`, `= v`). The first case that matches runs; at
+most one does. Overlapping cases are an error (`E-CASE-OVERLAP`); an `Else` that can never run is the warning
+`W-CASE-ELSE`. `End Select` and `EndSelect` are the same.
 
 **Example**
 ```basic
@@ -2088,7 +2259,7 @@ Select x
         x = 0
 EndSelect
 ```
-**Notes** The form `Select Case x` is **not** accepted: write `Select x`. Strings and
+**Notes** The form `Select Case x` is **not** accepted: write `Select x`. Strings, Booleans and
 `Float`s cannot be selected on.
 
 **Code generated** A `Select` on a plain Byte or ShortInt variable whose cases are all single values (or lists
@@ -2237,7 +2408,7 @@ EData At 16, 0x12, 0x34, 200, -1
 * In the hex the bytes are at 0x310000 (PIC18F-Q10), 0x380000 (PIC18F-Q41) or, on the PIC16, at word address 0xF000
   (byte address 0x1E000) with the data in the low byte of each word; the programmer must be set to write the
   EEPROM. The image costs no program flash.
-* The simulator does not model data EEPROM reads, so `tests/backend.rs` checks the records in the hex.
+* The simulator does not model data EEPROM reads, so the test suite checks the records in the hex file instead.
 
 ## Extern
 
@@ -2251,8 +2422,8 @@ Extern Sub name(param As Type, ...)
 
 **Parameters** Each parameter is `ByVal` and `Byte`, `Char`, `Boolean`, `ShortInt`, `Word`, `Integer`, `LongWord`,
 `LongInt` or `Float`, with no default value, or `ByRef`/`ByRefConst` (a variable, array, `String` or structure, passed as
-a pointer); the result is one of the by-value types, or none for a `Sub`. `Export` (below) is the same declaration with a
-body, for a routine C calls.
+a pointer); the result is one of the by-value types, or none for a `Sub`. `Export` (the next entry) is the same
+declaration with a body, for a routine C calls.
 
 **Example**
 ```basic
@@ -2265,16 +2436,269 @@ c = crc8(c, 0x31)
 total_add(c)
 ```
 **Notes**
-* Errors: `E-EXTERN` for an unsupported type, a default value, `Reentrant`/`Inline`, a name that is `main` or
-  starts with `basil_`, two `Extern`s of one name with different types, or a call to an `Extern` routine from an
-  `Interrupt` handler. `E-EXPORT` for a name exported twice or also declared `Extern`; `E-RECURSION` for a call cycle
+* Errors: `E-EXTERN` for an unsupported type, a default value, `Reentrant`/`Inline`/`NoInline`, a name that is `main`
+  or starts with `basil_`, or two `Extern`s of one name with different types. A call to an `Extern` routine from an
+  `Interrupt` handler must be inside `Save … Restore`, as any call there (`E-ISR-CALL` otherwise). `E-EXPORT` for a name exported twice or also declared `Extern`; `E-RECURSION` for a call cycle
   through C. An `Export` array parameter is `E-EXTERN`.
 * The generated assembly is `<name>_basil.S`; the stub is `<name>_cstub.c`.
 * Not yet run on hardware.
 
-**See also** `CFile`, `Asm`, *Calling C* (chapter 1), `docs/ABI.md` section 7.
+**See also** `CFile`, `Asm`, `Export`, *Calling C* (chapter 1), `docs/ABI.md` section 7.
+
+## Export
+
+**Syntax**
+```basic
+Export Function name([param As Type {, param As Type}]) As Type
+    ' body
+End Function
+Export Sub name([param As Type {, param As Type}])
+    ' body
+End Sub
+```
+**Overview** An ordinary routine, with a body, that C code linked with `CFile` may call by `name` (case included). It
+can be called from Basic as usual too.
+
+**Parameters** As for `Extern`: `ByVal` integers, `Char`, `Boolean` or `Float`, or a `ByRef` scalar, `String` or
+structure; no arrays, no default values, no `Reentrant`. The C prototype uses the types of the table in *Calling C*.
+
+**Example**
+```basic
+CFile "work.c"
+Extern Function run(n As Byte) As Word        ' run() calls Square
+Export Function Square(x As Byte) As Word
+    Result = x * x
+End Function
+Dim r As Word
+r = run(6)
+```
+**Notes**
+* C can reach Basic only from inside an `Extern` call, because the Basic program runs first and never returns. A call
+  cycle through C (an exported routine that calls an `Extern` routine) is `E-RECURSION`; `Reentrant` does not help.
+* A name exported twice, or both exported and declared `Extern`, or whose C name the program already uses, is
+  `E-EXPORT`; an array parameter is `E-EXTERN`.
+* The arguments pass through `basil_io`, as for a call into C.
+
+**See also** `Extern`, `CFile`, *Calling Basic from C* (chapter 1).
 
 ---
+
+## Category: Conversions
+
+## Byte, Word, Integer, LongWord, LongInt, ShortInt, Float, Boolean, Bit, Char
+
+**Syntax**
+```basic
+x = Byte(value)      ' also Word, Integer, LongWord, LongInt, ShortInt, and SByte, SWord, Dword, Long
+f = Float(value)
+b = Boolean(value)
+t = Bit(value)
+c = Char(value)
+```
+**Overview** Converts `value` to the named type. Between integer types the value is cut to the target's width (its low
+bits) or extended by its own signedness: `Word(Byte(s))` of a `ShortInt` -1 is 255, `Integer(s)` is -1, `Byte(w)` of
+300 is 44. `Float(x)` gives the nearest `Float` of an integer; an integer type of a `Float` truncates toward zero
+(`Integer(-3.7)` is -3). `Boolean(x)` of a number is `True` for any value other than 0. `Bit(x)` of a number keeps its
+low bit, as the other integer conversions keep the low bits (`Bit(x)` of 6 is 0, of 7 is 1); of a `Boolean` it is 1
+for `True`; a constant must be 0 or 1. `Char(x)` takes a `Char`, a `Byte` or a constant code.
+
+**Parameters** `value` is an expression of a numeric type, `Boolean`, `Bit` or `Char`, as listed above. A constant
+that does not fit the target is `E-CONST-RANGE`; a conversion the table does not allow is `E-TYPE`.
+
+**Example**
+```basic
+Dim b1 As Byte
+Dim b2 As Byte
+Dim w As Word
+Dim i As Integer
+Dim f As Float
+Dim ok As Boolean
+b1 = 200
+b2 = 200
+w = Word(b1) * b2        ' 40000: the multiply is 16-bit because one operand is a Word
+w = Word(b1 * b2)        ' 64: the product is worked out at 8 bits (200 * 200 = 40000, low byte 64), then widened
+f = -3.7
+i = Integer(f)           ' -3
+ok = Boolean(b1)         ' True
+```
+**Notes**
+* **A conversion starts its own evaluation width.** The expression inside is worked out at the width of its own
+  operands, then converted, as the second line of the example shows. To get a wide result, convert an operand, not
+  the result.
+* `Bit(x)` of a number and `t = x` give the same bit, the lowest. For "any non-zero value" convert a comparison:
+  `t = Bit(x <> 0)`.
+* There is no conversion to `String`: use `Str` or `Str$`. `Val` reads a number from a `String`.
+* `Byte(c)` of a `Char` is its code; `#65` is the `Char` of a code.
+
+**See also** *Operators and expression typing* (evaluation width), `Str`, `Val`.
+
+---
+
+## Category: Declarations
+
+## Const
+
+**Syntax**
+```basic
+[Public|Private] Const Name = expression
+[Public|Private] Const Name As Type = expression
+[Public|Private] Const Name(n) As Type = (value {, value})
+[Public|Private] Const Name(n) As Type = Table(i, expression)
+```
+**Overview** A name for a value worked out when compiling; it costs no RAM. Without a type the constant has the type of
+its expression (`Const N = 5 / 1024` is 0, integer arithmetic). A constant array lives in program memory and is read
+with table reads. `Table` fills an array from a formula (see `Table`).
+
+**Example**
+```basic
+Const Baud = 115200
+Const Limit As Word = 1000
+Const Steps(4) As Byte = (1, 2, 4, 8)
+```
+**Notes** A value that does not fit the declared type is `E-CONST-RANGE`; a value that is not known when compiling is
+`E-CONST-EXPR`. A list with the wrong number of values is `E-CONST-ARRAY`. See *Constants and Symbol*.
+
+**See also** `Dim`, `Table`, `#constant` (*Preprocessor*).
+
+## Dim
+
+**Syntax**
+```basic
+[Public|Private] [Static] [Volatile] Dim Name {, Name} As Type [= constant]
+Dim Name(n [, m]) As Type [= (value {, value})]
+Dim Name As Alias            ' a second name for existing storage, e.g. PORTB.0
+```
+**Overview** Declares variables. A global lives for the whole program and is zeroed at start-up (or set to its initial
+value); a routine's local is zeroed, or set to its initial value, at every entry unless it is `Static`. `Volatile`
+keeps every read and write the program makes (for variables shared with an interrupt handler or the hardware).
+
+**Example**
+```basic
+Dim count As Word
+Dim a, b As Byte
+Dim samples(8) As Word = (0, 0, 0, 0, 0, 0, 0, 0)
+Volatile Dim ticks As Byte
+Dim Led As LATB.0
+```
+**Notes** Declarations come before the first statement (`E-ORDER`). `Public` and `Private` apply at module level only
+(`E-VIS` on a local). A variable must fit the device's RAM (`E-RAM`). See *Variables and types*, *Arrays*,
+*`Static` locals*, *`Volatile` variables*, *Aliases and register bits*.
+
+**See also** `Const`, `Structure`.
+
+## Event
+
+**Syntax**
+```basic
+Type TName = Event([ByVal param As Type {, ByVal param As Type}])
+[Public|Private] Event Name([ByVal param As Type {, ByVal param As Type}])
+    ' statements
+End Event
+Dim Var As TName
+Var = Name
+Var(arguments)
+```
+**Overview** A handler that is called through a variable, so one part of a program (a library module) can run code
+another part supplies. A variable that was never assigned does nothing when called.
+
+**Example**
+```basic
+Type TEvent = Event()
+Event Beep()
+    Toggle(PORTB.0)
+End Event
+Dim OnTick As TEvent
+OnTick = Beep
+OnTick()
+```
+**Notes** An event is never called by its own name (`E-CALL`). Parameters are `ByVal` integers, `Boolean` or `Char`
+(`E-PARAM` otherwise). See *Events* for arrays of events, comparisons and use with interrupts.
+
+**See also** `Interrupt`, `Sub`.
+
+## Interrupt
+
+**Syntax**
+```basic
+Interrupt Name([priority])
+    ' declarations and statements
+End Interrupt
+```
+**Overview** A handler the hardware runs when an enabled source raises its flag. It is attached and the global enables
+are set with `Enable(Name)`. The handler clears the flag of its source.
+
+**Example** See *A complete example* under *Interrupts* (a Timer0 tick).
+
+**Notes** On the PIC18 one handler takes no priority; two take `ipLow` and `ipHigh`. A PIC16 program has at most one
+handler. On the dsPIC33 the name is the source (`Interrupt T1()`) and the priority is 1 to 7. A call from a handler
+needs `Save … Restore` (`E-ISR-CALL`). Variables shared with the main program are `Volatile`. See *Interrupts, events
+and context saving*.
+
+**See also** `Enable`, `Disable`, `Save ... Restore`.
+
+## Structure
+
+**Syntax**
+```basic
+[Public|Private] Structure TName
+    Field As Type
+    Field(n) As Type
+    Alias As Field.0          ' a union member: shares storage with Field
+    Flags As Bits(3)          ' a bit-field of 1 to 8 bits
+End Structure
+```
+**Overview** A type made of named fields, used with `Dim`. Fields are reached with `.`; structures can nest and form
+arrays, be assigned as a whole, passed `ByRef`, `ByRefConst` or `ByVal`, and returned by a function.
+
+**Example**
+```basic
+Structure TPoint
+    X As Word
+    Y As Word
+End Structure
+Dim p As TPoint = (3, 4)
+p.X = p.X + 1
+```
+**Notes** An empty structure is `E-STRUCT`; a bad bit-field is `E-BITFIELD`. See *Structures and unions* and
+*Bit-fields*.
+
+**See also** `Dim`, `Clear`, `SizeOf`.
+
+## Sub and Function
+
+**Syntax**
+```basic
+[Public|Private] [Inline|NoInline] [Reentrant] Sub Name([param {, param}])
+    ' declarations and statements
+End Sub
+[Public|Private] [Inline|NoInline] [Reentrant] Function Name([param {, param}]) As Type
+    Result = value
+End Function
+param := [ByVal | ByRef | ByRefConst] Name [()] As Type [= constant]
+```
+**Overview** Routines. A `Function` returns the value last assigned to `Result` (or to its own name). Parameters are
+`ByVal` by default for scalars; arrays, strings and structures are `ByRef` or `ByRefConst`. `Exit` leaves early. `Proc
+… EndProc` is the same with another spelling.
+
+**Example**
+```basic
+Function Average(ByVal a As Word, ByVal b As Word) As Word
+    Result = (a + b) / 2
+End Function
+Sub Clamp(ByRef v As Byte, ByVal top As Byte)
+    If v > top Then
+        v = top
+    End If
+End Sub
+```
+**Notes** No recursion without `Reentrant` (`E-RECURSION`). Routines may be overloaded by parameter types. A function
+that never assigns its result is the warning `W-NORESULT`. See *Procedures (Sub, Function, Proc)*, *Reentrant routines*
+and *Forward declarations* (`Declare`).
+
+**See also** `Call`, `Exit`, `Export`, `Extern`.
+
+---
+
 
 ## Category: Delays
 
@@ -2347,8 +2771,14 @@ or routine.
 
 **Parameters** `item` is the thing whose address is wanted. For RAM objects and registers the result
 is a `Word` holding the data-memory address (an array element with a run-time index gives the address of
-that element). For a `Const` array or a routine the result is a `LongWord` holding the 24-bit
-program-memory address (for a `Const` array, of its first byte). Anything else is `E-ADDR`.
+that element). For a `Const` array or a routine the result is a `LongWord` holding a program-memory address. Anything
+else is `E-ADDR`. The program-memory address depends on the core:
+
+| Core | Routine | `Const` array |
+|---|---|---|
+| PIC18 | the byte address, as `CALLW` takes it in `PCLATU:PCLATH:WREG` (DS40002043F, `CALLW`) | the byte address of its first byte, as the compiler loads it into `TBLPTR` |
+| PIC16 enhanced mid-range | the word address (15 bits) | the word address plus `0x8000`: the FSR address that reads it through `INDF` (DS40002343F Figure 9-18) |
+| dsPIC33 | the assembler's `tbloffset()` of its label; the upper word is 0 | the same, of its first byte |
 
 **Example 1** The address of a variable and of an array element.
 ```basic
@@ -2376,6 +2806,15 @@ pt = @Tbl
 bit, a `Const` array element chosen at run time, or an expression is not supported. An index in the
 operand must not contain a call. The address of a `ByRef` parameter is the address of the caller's
 variable.
+
+The language has no pointer type and no call through an address: an address is a number for an `Asm` block, for C
+(`Extern`) or for a register (`TBLPTR`, an FSR). A routine called through its address from `Asm` gets no arguments
+passed: store them first into the routine's parameters, whose assembly names are `<PROGRAM>_<ROUTINE>__<PARAM>` (as
+`--report` and the `.S` file show), and read its result from `<PROGRAM>_<ROUTINE>__RESULT`. The compiler counts a
+routine whose address is taken as called from every routine that has an `Asm` block or calls C, so their RAM never
+overlaps (0.1.310); call it only from such a routine. A routine called that way from an interrupt handler needs the
+same `Save` as a direct call (see *Context saving*): a `Save` block with an `Asm` block inside copies the frames of
+every routine whose address is taken, and of what they call (0.1.312).
 
 **See also** `Asm`, `Bound`.
 
@@ -2675,6 +3114,52 @@ v = Min(v, 10)            ' upper limit
 
 **See also** `Max`, `Abs`.
 
+## Sin, Cos, Sqr, Pow, Log2, Round (compile time only)
+
+**Syntax**
+```basic
+Const Name = Sin(x)          ' also Cos(x), Sqr(x), Pow(x, y), Log2(x)
+Const Name = Round(x)
+```
+**Overview** Mathematical functions the **compiler** works out: every argument must be a constant, and there is no
+run-time version (for that, see the `fmath` module). `Sin` and `Cos` take radians; `Sqr` is the square root, `Pow(x, y)`
+is x to the power y and `Log2` the base-2 logarithm; these give a `Float`. `Round(x)` gives the nearest whole number,
+halves away from zero (`Round(2.5)` is 3, `Round(-2.5)` is -3), which then fits any integer type that can hold it.
+
+**Parameters** Constant numbers. A variable argument is `E-CONST-EXPR`; `Sqr` of a negative number, `Log2` of 0 or less,
+and a result that is not finite or above 10^18 are `E-CONST-RANGE`.
+
+**Example**
+```basic
+Const Half = Sqr(2.0) / 2.0                       ' 0.7071...
+Const Steps = Round(Log2(1024))                   ' 10
+Const Wave(8) As Byte = Table(k, Byte(Round(127.5 + 127.5 * Sin(k * 6.2831853 / 8))))
+```
+**Notes** They are ordinary names: a program's own routine called `Sin` (and so on) replaces them.
+
+**See also** `Table`, `fmath` (section 3), *Computing constants at build time*.
+
+## Table
+
+**Syntax**
+```basic
+Const Name(n) As Type = Table(i, expression)
+```
+**Overview** Fills a constant array of `n` elements: element `i` (0 to n-1) is `expression` worked out with `i` standing
+for the index. The array lives in program memory like any `Const` array.
+
+**Parameters** `i` is a new name, seen only inside `expression`. `expression` is a constant expression that may use `i`,
+earlier constants and the compile-time functions.
+
+**Example**
+```basic
+Const Square(8) As Byte = Table(i, i * i)          ' 0, 1, 4, 9, 16, 25, 36, 49
+Const Pow4(4) As Word = Table(e, Round(Pow(2, e * 4)))   ' 1, 16, 256, 4096
+```
+**Notes** Each element must fit the element type (`E-CONST-RANGE`) and be a constant (`E-CONST-EXPR`).
+
+**See also** `Const`, `Sin, Cos, Sqr, Pow, Log2, Round`.
+
 ---
 
 ## Category: Pin input and output
@@ -2896,6 +3381,139 @@ Wend
 
 ---
 
+## Category: Strings
+
+## Left, Mid, Right
+
+**Syntax**
+```basic
+Left(dest, source, count)
+Mid(dest, source, start)
+Mid(dest, source, start, count)
+Right(dest, source, count)
+```
+**Overview** Copy part of a `String` into another. `Left` takes the first `count` characters, `Right` the last `count`,
+and `Mid` the characters from position `start` (counted from 0, like `s(0)`), all of them or `count` of them.
+
+**Parameters** `dest` is a `String` variable (an element of an array of strings is fine); `source` is a `String` or a
+literal, and may be `dest` itself. `count` and `start` are any whole numbers: a count or position past the end of the
+source gives what is there (possibly the empty string), and a negative one counts as too large.
+
+**Example**
+```basic
+Dim s As String(10)
+Dim t As String(10)
+s = "basil-01"
+Left(t, s, 5)          ' "basil"
+Right(t, s, 2)         ' "01"
+Mid(t, s, 6)           ' "01"
+Mid(t, s, 1, 3)        ' "asi"
+```
+**Notes** The result is cut at the size of `dest` and ends with `Null`. Each use is written out as loops (30 to 55
+words on the PIC18), so put repeated uses in a routine. A program's own `Left`, `Mid` or `Right` replaces them.
+
+**See also** `Left$, Mid$, Right$, Str$`, `Str`, *Strings* (chapter 1).
+
+## Left$, Mid$, Right$, Str$
+
+**Syntax**
+```basic
+s = Left$(source, count)
+s = Mid$(source, start [, count])
+s = Right$(source, count)
+s = Str$(number)
+```
+**Overview** The same operations as values, for use inside an expression: a concatenation, a comparison or an argument.
+
+**Example**
+```basic
+Dim s As String(10)
+Dim u As String(12)
+Dim w As Word
+s = "12:34"
+w = 1234
+u = Left$(s, 2) + "h" + Right$(s, 2)       ' "12h34"
+If Left$(s, 1) = "1" Then
+    u = "W=" + Str$(w)                       ' "W=1234"
+End If
+```
+**Notes** Each result is built in a hidden `String` before the statement it is in runs, so it costs that RAM (as long as
+the source, or the constant count; `Str$` of a Byte 3 characters, of a Word 5, of a 32-bit number 10, plus one for a
+sign) and the code of the statement form. The `$` must follow the name directly. In an `ElseIf` or `Until` condition
+they are `E-BACKEND`; in a `While` condition they are fine.
+
+**See also** `Left, Mid, Right`, `Str`.
+
+## Str
+
+**Syntax**
+```basic
+Str(dest, number)
+```
+**Overview** Writes the decimal text of a whole number into a `String` variable; a negative number starts with `-`.
+
+**Parameters** `dest` is a `String` variable; `number` any integer type (not `Float`).
+
+**Example**
+```basic
+Dim s As String(6)
+Dim i As Integer
+i = -1234
+Str(s, i)              ' "-1234"
+```
+**Notes** The text is cut at the size of `dest`, keeping the leading characters (65535 into a `String(3)` gives `655`).
+A constant is converted when compiling. About 60 words for a Byte, 75 for a Word plus the 16-bit divide, 165 for a
+32-bit number plus the 32-bit divide (PIC18). For a width, a fill or hexadecimal use the `format` module.
+
+**See also** `Str$`, `Val`, `format` (section 3).
+
+## ToUpper, ToLower
+
+**Syntax**
+```basic
+ToUpper(s)
+ToLower(s)
+```
+**Overview** Change the letters `a`..`z` to capitals (`ToUpper`) or `A`..`Z` to lower case (`ToLower`), in place. Other
+characters are left as they are.
+
+**Parameters** `s` is a `String` variable, an element of an array of strings, or a `Char` variable. A `ByRefConst`
+parameter cannot be changed (`E-ARGS`).
+
+**Example**
+```basic
+Dim cmd As String(8)
+cmd = "Run"
+ToUpper(cmd)           ' "RUN"
+```
+**Notes** About 20 words on the PIC18 for a `String`, 8 for a `Char`. A program's own `ToUpper` or `ToLower` replaces
+them.
+
+## Val
+
+**Syntax**
+```basic
+n = Val(s)
+```
+**Overview** The whole number a `String` starts with, as a `LongInt`: an optional `+` or `-`, then decimal digits up to
+the first other character or the `Null`.
+
+**Parameters** `s` is a `String` (a variable, a literal or a function result).
+
+**Example**
+```basic
+Dim s As String(8)
+Dim w As Word
+s = "-12abc"
+w = Word(Val(s) + 100)    ' 88
+```
+**Notes** Text with no digits gives 0; leading spaces, a decimal point and `0x` are not read; a value too big for 32
+bits wraps. A literal is converted when compiling. About 100 words on the PIC18. No `Float` version.
+
+**See also** `Str`, `Str$`, `Len` (`strings` module).
+
+---
+
 # 3. Library modules
 
 Modules are in `lib/` and loaded with `Include "name"`. Call as `Module.Routine(...)` or by the bare
@@ -2951,7 +3569,11 @@ Modules are grouped in categories, in alphabetical order, and the modules in eac
 Software-started conversions with the clock derived from FOSC (`Clock` must be FOSC in MHz). Channel
 numbers 0..23 are pins (`RA0..RA7` = 0..7, `RB0..RB7` = 8..15, `RC0..RC7` = 16..23), and on the parts with more ports
 24..31 are `RD0..RD7`, 32..34 `RE0..RE2` and 40..47 `RF0..RF7`. Internal channels on the PIC18F27Q10: `AdcChVss` 60,
-`AdcChTemp` 61, `AdcChDac` 62, `AdcChFvr` 63; the numbers differ on other parts, so use the names.
+`AdcChTemp` 61, `AdcChDac` 62, `AdcChFvr` 63; the numbers differ on other parts, so use the names. Where the part has
+them there are also `AdcChFvr2` (the second FVR buffer; `AdcChFvr` is the buffer the ADC reference uses), `AdcChDac2`
+(the second DAC) and, on the PIC18(L)F2x/4xK22, `AdcChCtmu` (the CTMU channel; the K22's internal channels are given as
+32 + the `CHS` value, so `AdcChCtmu` is 61 for `CHS` = 29, DS40001412H Register 17-1). A name the part does not have is
+not declared (`E-UNDECLARED`). On the PIC18-Q41 they are channels 63, 62 and 58 (DS40002214G 40.7.8).
 
 The module drives whichever converter the part has (the ADCC, or the older ADC of the PIC18(L)F2x/4xK22, PIC16F183xx,
 PIC16F152xx and PIC16F153xx). Results are 10 bits (`AdcMax` = 1023) except on the PIC18-Q41 and the PIC16F17126/46,
@@ -3117,37 +3739,14 @@ All channels share one register set selected by `DMASELECT`, so do not call the 
 the main program at once. The module sets `PRLOCKED` (the arbiter grants the DMA memory access only then) and leaves the
 priorities at their reset value, so the DMA uses cycles the CPU does not need. A part without DMA registers
 (the PIC18F27Q10) stops with `#error`. **Not checked on hardware**: MPLAB X's simulator does not model DMA, so the tests run it with a DMA model
-written from the data sheet (`scripts/dma_sim.py`): they check the registers `DmaCopy`, `DmaCopyFlash`, `DmaCopyEeprom`, `DmaOnTrigger` and `DmaAbortOn` leave behind
+written from the data sheet: they check the registers `DmaCopy`, `DmaCopyFlash`, `DmaCopyEeprom`, `DmaOnTrigger` and `DmaAbortOn` leave behind
 and that the bytes arrive, but that is the model's reading of the data sheet, not a result from a part.
 
 ### Testing DMA code in the simulator
 
-MPLAB X's simulator (MDB) has no DMA model for the Q41 parts and keeps a single DMA register set instead of one per channel. The repository adds both in `scripts/dma_sim.py`, a
-four-channel DMA engine written from the data sheet (DS40002214G chapter 16). `scripts/exec-test.py` uses it for any test program whose header has a `' dma:` line. The simulator stops
-on every write to `DMASELECT` and `DMAnCON0`, the engine acts on it (starts or stops a message, moves the bytes, updates counters, pointers, `DMAnCON0` and the interrupt flags) and the
-results are written back into the simulator.
-
-| Header line | Meaning |
-|---|---|
-| `' dma: mailbox=SYMBOL` | A variable the program writes to raise a peripheral request or an abort. Bits 7:6 are the command (0 start requests, 1 abort after n transactions, 2 run n transactions, 3 level request), bits 5:4 the channel minus 1, bits 3:0 the count. |
-| `' dma: slow` | A started message waits for the step commands instead of completing at once. |
-| `' dma: sfr=U1RXB:9,8,7` | The bytes a DMA read of that SFR returns. |
-| `' dma: ee=16:1,2,3,4` | Data put in the EEPROM before the run (offset, bytes). |
-| `' dma-writes: U1TXB=1,2,3` | The bytes the DMA must have written to that SFR, in order. |
-
-`' expect:` lines may name SFRs of the part as well as program variables. Examples: `tests/exec_q41/lib_dma_move.bas`, `lib_dma_trigmove.bas`, `lib_dma_srcmove.bas`, `lib_dma_abortmove.bas`.
-Run them with `BASIL_MDB=1 cargo test q41`; each takes one to three minutes. `python3 scripts/test_dma_sim.py` checks the engine alone and runs with plain `cargo test`.
-
-The same header lines carry per-part expectations for programs that run on more than one part (`exec-test.py --device PART` replaces the program's `Device` line):
-
-| Header line | Meaning |
-|---|---|
-| `' expect-18F16Q41: T_P1=1292` | For that part, each name given overrides the same name in the `' expect:` lines; names not given keep their value (RAM addresses differ between families). |
-| `' devices: 18F27Q10 18F16Q41` | Run the program only on the listed parts (separated by spaces or commas), for a program that tests `_device` or uses a pin the other part lacks. Skipped programs are counted, and a run in which every program is skipped fails. |
-
-**Limits.** The engine is the data sheet as read here, not silicon. It does not model bus timing (a message completes at once), the one-cycle stop latency, `XIP` or `DMAnBUF` in flight,
-the trigger sources (the test decides when a request arrives), interrupt vectors or channel priorities. The EEPROM source address is taken as a byte offset (see `DmaCopyEeprom`).
-A pass in the simulator is not a hardware result.
+MPLAB X's simulator has no DMA model for the Q41 parts. The repository has a four-channel DMA model written from the
+data sheet that test programs can attach to the simulator; how to use it, and the header lines that drive it, are in
+`docs/LIBRARY.md` under *Testing DMA code in the simulator*.
 
 ### DmaCopy
 
@@ -3937,7 +4536,7 @@ b = SwapNibbles(b)
 packed = SwapNibbles(packed)
 ```
 **See also** `SwapBytes`
-Tests: `tests/exec/lib_bits.bas`.
+Example and test program: `tests/exec/lib_bits.bas`.
 
 ## floatlib  (automatic)
 
@@ -3950,7 +4549,7 @@ uses `Float`.
 Run-time maths on `Float`, built on its `+ - * /`. The names start with `F` so that they do not clash with the
 build-time `Sqr`, `Sin`, `Cos`, `Pow` and `Log2`, which take constants only. Accuracy is a few units in the sixth digit.
 A result too big for a `Float` is infinity, one too small is zero. Like all `Float` arithmetic, these cannot be called
-from an interrupt handler (`E-ISR-CALL`). Tests: `tests/exec/lib_fmath.bas`, `fmath_sqrt3.bas`, `fmath_log_acc.bas`.
+from an interrupt handler (`E-ISR-CALL`). Example and test programs: `tests/exec/lib_fmath.bas`, `fmath_sqrt3.bas`, `fmath_log_acc.bas`.
 
 ### FCos
 
@@ -4269,6 +4868,17 @@ Clc.ClcEnable(2)
 ```
 **Notes** The routines are not reentrant: do not call them from a handler and from the main program (a handler that uses `FSR0` or the multiplier registers itself is safe: the compiler saves what a handler touches). Out-of-range cell, input, gate and operation numbers are ignored; `mode`, `source` and `pol` are reduced to their valid bits (3, 6 and 5 bits), so `ClcSource(1, 1, 64)` selects source 0.
 A cell that is enabled and reads its inputs from pins needs those pins digital: `ClcInputPin` does that.
+
+### ClcOk
+
+**Syntax**
+```basic
+ok = Clc.ClcOk(n)
+```
+**Overview** `True` when `n` is a cell number the part has (1 to 8), so a program can check a number it computed
+before passing it to the other routines, which ignore a number out of range.
+
+**Returns** `Boolean`.
 
 ### ClcCombine
 
@@ -6182,7 +6792,7 @@ Do
 Loop
 ```
 
-Test: `tests/exec/lib_buttons.bas` (the simulator has no pin model: a pin that reads low is a held button).
+Example and test program: `tests/exec/lib_buttons.bas` (the simulator has no pin model: a pin that reads low is a held button).
 
 ## pulse, irremote and x10  (`Include "pulse"`, `Include "irremote"`, `Include "x10"`)
 
@@ -6512,7 +7122,7 @@ n = X10.NumberOf(6)      ' 0: house A
 ```
 **See also** `CodeOf`, `Xin`
 
-Tests: `tests/exec/lib_pulse.bas` and `tests/exec_pins/lib_pins_model.bas` against a pin model. See `docs/LIBRARY.md`.
+Example and test programs: `tests/exec/lib_pulse.bas` and `tests/exec_pins/lib_pins_model.bas` against a pin model. See `docs/LIBRARY.md`.
 
 ## rtcc and rtccspi  (`Include "rtcc"`, `Include "rtccspi"`, Microchip real-time clock/calendar chips)
 
@@ -8266,12 +8876,12 @@ puts it back as it was, so an interrupt cannot stretch a low time past what a de
 run. The module shares the bound-pin state of `pinio`, so it is not reentrant and cannot be used from a handler. It needs a
 `Clock` of at least 16 MHz on a PIC18 and 32 MHz on a PIC16 (the build stops with a message below that).
 
-Measured in the cycle-exact simulator (`scripts/test_onewire.py`) on PIC18F27Q10 and PIC18F16Q41 at 64 MHz and
+Measured in the cycle-exact simulator on PIC18F27Q10 and PIC18F16Q41 at 64 MHz and
 PIC16F17146 and PIC16F15244 at 32 MHz: reset low 489 to 490 us, write 1 low 2.6 to 2.8 us, write 0 low 61.8 to 61.9 us,
 read pulse 2.6 to 2.8 us with the line sampled about 10 us after the falling edge, slots of 75 to 79 us, 15 to 17 us of
 recovery between slots; the global interrupt enable is low inside every slot and set again after it; a simulated slave's
 presence pulse is seen, and a bit it holds low for 14 us reads 0 while one held for 6 us reads 1. The ROM search
-against three simulated slaves is checked by `scripts/test_onewire.py --search` (slow). **Nothing has run on a real part**,
+against three simulated slaves is checked in the simulator too. **Nothing has run on a real part**,
 and the timings are the usual standard-speed values for the bus, not checked here against a device's data sheet.
 
 Example (one DS18B20 on RB1):
@@ -8511,7 +9121,8 @@ End If
 
 ## serial  (`Include "serial"`, EUSART1 or UART1, 8N1)
 
-The pins are fixed: TX = RC6 and RX = RC7 on the PIC18F27Q10, the PIC18(L)F2x/4xK22 and the PIC16F18056/76; TX = RC4 and
+The module declares `FoscHz`, the oscillator frequency in Hz worked out from `Clock` (a `LongWord`); `serial2` declares
+it too, so a program that includes both writes `Serial.FoscHz`. The pins are fixed: TX = RC6 and RX = RC7 on the PIC18F27Q10, the PIC18(L)F2x/4xK22 and the PIC16F18056/76; TX = RC4 and
 RX = RC5 on the PIC18-Q41 (UART1) and the other PIC16 parts (RA4 and RA5 on their 8-pin parts); TX = RB6 and RX = RB7 on the dsPIC33CK64MC105 (UART1, routed through PPS; the pins are also `PGC3` and `TDO`). `Clock` must be FOSC
 in MHz. The internal oscillator drifts with temperature and voltage, so use a crystal for anything beyond casual use. There is no formatted `Print`: build output from the routines
 below (for a signed number or a `Float`, convert in your own code).
@@ -8522,9 +9133,10 @@ below (for a signed number or a `Float`, convert in your own code).
 ```basic
 SerialInit(baud)
 ```
-**Overview** Routes EUSART1 through PPS (TX on RC6, RX on RC7), sets the pin directions and
-`BRG16 = BRGH = 1`, computes the baud divisor from `Clock` (one 32-bit divide at run time, rounded to
-the nearest value) and enables TX and RX.
+**Overview** Connects the serial port to the pins listed above (through PPS on the parts that have it; the K22's
+pins are fixed), makes RX digital and sets the two pins' directions as the port needs them, computes the baud divisor from `Clock` (one 32-bit divide
+at run time, rounded to the nearest value) and enables the transmitter and the receiver. On an EUSART (PIC18F27Q10,
+K22, PIC16 parts) the divisor is 16 bits with `BRG16 = BRGH = 1`; the PIC18-Q41 and the dsPIC33 use their UART1.
 
 **Parameters** `baud` is a `LongWord`, for example 9600 or 115200.
 
@@ -8623,8 +9235,9 @@ EndIf
 ```basic
 b = SerialRead()
 ```
-**Overview** Waits for a byte and returns it. An overrun stops the receiver until `CREN` is cycled; this
-routine cycles it.
+**Overview** Waits for a byte and returns it; it waits for ever if none comes (`SerialReadTimeout` gives up after a
+time). While it waits it clears a receive overrun, which would otherwise stop the receiver: on an EUSART by turning
+the receiver off and on again (`CREN`), on a UART (PIC18-Q41, dsPIC33) by clearing the overrun flag.
 
 **Returns** `Byte`.
 
@@ -8808,7 +9421,7 @@ Serial2Write("hi")
 Serial2NewLine()
 ```
 **Notes** RB6/RB7 are the ICSP pins: disconnect the programmer while using them. Both serial modules can
-be used together. **Set-up verified only**: the simulator does not set `TX2IF`, so a real transmit is
+be used together; both declare `FoscHz`, so with both included write `Serial2.FoscHz` (or `Serial.FoscHz`). **Set-up verified only**: the simulator does not set `TX2IF`, so a real transmit is
 unproven.
 
 ### Serial2Init
@@ -8817,7 +9430,8 @@ unproven.
 ```basic
 Serial2Init(baud)
 ```
-**Overview** Sets up EUSART2 at `baud`, 8N1, and its two pins.
+**Overview** Sets up the second serial port (EUSART2, or UART2 on the PIC18-Q41 and the dsPIC33) at `baud`, 8N1,
+and its two pins, as `SerialInit` does for the first.
 
 **Parameters** `baud` a `LongWord`.
 
@@ -9037,7 +9651,7 @@ clock. Pins are numbered as in `pinio` (0..23, up to 47 on parts with ports D to
 clock is low and is valid at its rising edge (SPI mode 0, which suits the 74HC595 and most chips). Each clock phase is
 about 1 us plus the instruction time, so the rate is below 250 kHz at 64 MHz. Each routine sets its pins (clock an
 output, data an output or input) and makes them digital. A pin the part lacks, the same pin twice, or a bit count out
-of range stops the routine at once: nothing is sent, and a read returns 0. Test: `tests/exec/lib_shift.bas` (set-up
+of range stops the routine at once: nothing is sent, and a read returns 0. Example and test program: `tests/exec/lib_shift.bas` (set-up
 only; the simulator has no pin model).
 
 ### ShiftOut
@@ -9132,7 +9746,7 @@ and `shift` do), so it is not reentrant and its routines cannot be used from a h
 How accurate: a bit is a wait of whole passes of a counting loop (7 cycles a pass on the PIC18, 9 on the PIC16) plus a
 fixed number of cycles, so the bit time is within half a pass of the ideal one, and the start edge of a received byte
 is found to within one poll of the pin (about 30 cycles on the PIC18, 60 on the PIC16). Measured in the cycle-exact
-simulator (`scripts/test_softserial.py`): the transmitted edges are within 0.6 % of the ideal bit time up to 38400
+simulator: the transmitted edges are within 0.6 % of the ideal bit time up to 38400
 baud at 64 MHz on the PIC18 (2.1 % at 115200) and up to 9600 at 32 MHz on the PIC16 (1.1 % at 19200); above 19200 the
 9-cycle pass of the PIC16 is too coarse. The receiver takes a sender whose bit time is 3 % fast or 3 % slow on every part
 and rate in the table below, with a window of about -5 % to +6 %.
@@ -9153,7 +9767,7 @@ Sizes on the PIC18F27Q10 with the start-up and a `SoftInit` call counted in (76 
 13 of the 83 and 20 of the 157; the stop-bit check about 6.
 
 Not done: parity or other than 8N1, an open-drain output for a shared line, a receive buffer. Tests: the simulator
-checks everything above (`scripts/test_softserial.py`: edge timing, the interrupt enable low for the whole frame and
+checks everything above (edge timing, the interrupt enable low for the whole frame and
 restored after it, the receive window; `tests/exec/lib_softserial_rx.bas`: bytes, a framing error, a timeout). **Nothing
 has run on a real part**: `tests/hw/softserial_echo.bas` is the bench program (a USB-serial adapter and a terminal; its
 header lists the checks, from 9600 to 115200 baud and a sender 3 % fast and slow).
@@ -10668,7 +11282,12 @@ synchronised to the system clock (`SYNC = 0`), so pulses must be longer than a s
 asynchronous operation is not offered.
 
 **Parameters** `clk` is one of `T1ClkPin` (T1CKI pin, rising edges, default RC0), `T1ClkFosc4`,
-`T1ClkFosc`, `T1ClkHfIntOsc`, `T1ClkLfIntOsc`, `T1ClkMfIntOsc`, `T1ClkSosc`, `T1ClkTmr0` (the PIC16F13145 family has no secondary oscillator, so no `T1ClkSosc`; it has `T1ClkMfIntOsc32` and `T1ClkExtOsc`; the PIC16F152xx has no secondary oscillator either, and has `T1ClkSfIntOsc` and `T1ClkMfIntOsc32` with the gate sources `T1GatePin`, `T1GateTmr0`, `T1GateTmr2`, `T1GateCcp1`, `T1GateCcp2`, `T1GatePwm3` and `T1GatePwm4`; the PIC16F183xx has only `T1ClkFosc4`, `T1ClkFosc`, `T1ClkPin` and `T1ClkLfIntOsc`, with the gate sources `T1GatePin`, `T1GateTmr0`, `T1GateCmp1` and `T1GateCmp2`; the PIC16F153xx has no secondary oscillator either, and has `T1ClkMfIntOsc32` and `T1ClkClkr` with the gate sources `T1GatePin`, `T1GateTmr0`, `T1GateTmr2`, `T1GateCcp1`, `T1GateCcp2`, `T1GatePwm3` .. `T1GatePwm6`, `T1GateNco1`, `T1GateCmp1` and `T1GateCmp2`).
+`T1ClkFosc`, `T1ClkHfIntOsc`, `T1ClkLfIntOsc`, `T1ClkMfIntOsc`, `T1ClkSosc`, `T1ClkTmr0` (the PIC16F13145 family has no secondary oscillator, so no `T1ClkSosc`; it has `T1ClkMfIntOsc32` and `T1ClkExtOsc`; the PIC16F152xx has no secondary oscillator either, and has `T1ClkSfIntOsc` and `T1ClkMfIntOsc32` with the gate sources `T1GatePin`, `T1GateTmr0`, `T1GateTmr2`, `T1GateCcp1`, `T1GateCcp2`, `T1GatePwm3` and `T1GatePwm4`; the PIC16F183xx has only `T1ClkFosc4`, `T1ClkFosc`, `T1ClkPin` and `T1ClkLfIntOsc`, with the gate sources `T1GatePin`, `T1GateTmr0`, `T1GateCmp1` and `T1GateCmp2`; the PIC16F153xx has no secondary oscillator either, and has `T1ClkMfIntOsc32` and `T1ClkClkr` with the gate sources `T1GatePin`, `T1GateTmr0`, `T1GateTmr2`, `T1GateCcp1`, `T1GateCcp2`, `T1GatePwm3` .. `T1GatePwm6`, `T1GateNco1`, `T1GateCmp1` and `T1GateCmp2`; the PIC18-Q41 has `T1ClkPin`, `T1ClkFosc4`,
+`T1ClkFosc`, `T1ClkHfIntOsc`, `T1ClkLfIntOsc`, `T1ClkMfIntOsc`, `T1ClkMfIntOsc32`, `T1ClkSosc`, `T1ClkExtOsc`,
+`T1ClkRef`, `T1ClkTmr0` and `T1ClkTmr3`, with the gate sources `T1GatePin`, `T1GateTmr0`,
+`T1GateTmr2`, `T1GateTmr4`, `T1GateSmt1`, `T1GateCcp1`, `T1GateNco1`, `T1GateCmp1`, `T1GateCmp2` and `T1GateZcd`; the
+PIC16F13214 … 13245 add `T1GateTmr4` and the outputs of their two 16-bit PWM modules, `T1GatePwm1P1`, `T1GatePwm1P2`,
+`T1GatePwm2P1`, `T1GatePwm2P2`). A name the part does not have is not declared (`E-UNDECLARED`).
 `prescale` 0..3.
 
 **Example**
@@ -10786,7 +11405,7 @@ Include "timer"
 Dim hz As LongWord
 hz = Timer.FreqCount(17, 100) * 10     ' RC1, 100 ms window
 ```
-Test: `tests/exec/lib_freqcount.bas` (basil-sim with a stimulus file, on 5 parts). Not run on hardware.
+Example and test program: `tests/exec/lib_freqcount.bas` (basil-sim with a stimulus file, on 5 parts). Not run on hardware.
 
 **See also** `Timer1StartCounter`, `Counter`
 
@@ -10945,7 +11564,11 @@ modes it waits for the reset source; in the one-shot modes it runs once and clea
 `T2ModeOneShotRisingLow`, `T2ModeOneShotFallingHigh`, `T2ModeMonoRising`, `T2ModeMonoFalling`,
 `T2ModeMonoAnyEdge`, `T2ModeOneShotLevelHigh`, `T2ModeOneShotLevelLow`. `source` is `T2RstPin` (T2IN,
 default RC3), `T2RstTmr4`, `T2RstTmr6`, `T2RstCcp1`, `T2RstCcp2`, `T2RstPwm3`, `T2RstPwm4`,
-`T2RstCmp1`, `T2RstCmp2`.
+`T2RstCmp1`, `T2RstCmp2` on the PIC18F27Q10. Other parts have their own list: the PIC16F153xx has `T2RstPin`,
+`T2RstCcp1`, `T2RstCcp2`, `T2RstPwm3` .. `T2RstPwm6`, `T2RstCmp1` and `T2RstCmp2`; the PIC18-Q41 has `T2RstPin`,
+`T2RstTmr4`, `T2RstCcp1`, the PWM outputs `T2RstPwm1P1`, `T2RstPwm1P2`, `T2RstPwm2P1`,
+`T2RstPwm2P2`, `T2RstPwm3P1`, `T2RstPwm3P2`, then `T2RstCmp1`, `T2RstCmp2` and `T2RstZcd`. A name the part does not
+have is not declared.
 
 **Example**
 ```basic
@@ -11103,8 +11726,8 @@ Wend
 
 # 4. Diagnostics
 
-Every message has a code, `error[E-TYPE]` or `warning[W-NARROW]`. Full list with meanings:
-`docs/DIAGNOSTICS.md`. Under the message the source line is shown with the word at fault
+Every message has a code, `error[E-TYPE]` or `warning[W-NARROW]`. Every code is listed with its meaning in
+Appendix C (the same table as `docs/DIAGNOSTICS.md`). Under the message the source line is shown with the word at fault
 underlined, then any `help:` lines (a likely fix) and `note:` lines (another place that matters):
 
 ```
@@ -11123,8 +11746,8 @@ a "did you mean". A name the program declares is preferred to a register just as
 and Zed the `help:` text is part of the squiggle's message and a located note is a related
 location that can be clicked.
 
-`basil --explain CODE` prints what a code means and, for the codes met most often, a short
-program that raises it next to the corrected one (`basil --explain E-SIGN`). After the error
+`basil --explain CODE` prints what any code means (its row of Appendix C) and, for the codes met most often, a
+longer explanation with a short program that raises it next to the corrected one (`basil --explain E-SIGN`). After the error
 count, basil names the command for the first error that has such an example.
 
 Mistakes carried over from other languages are named with the spelling used here, and the rest
@@ -11152,9 +11775,9 @@ The ones met most often:
 | `E-FORWARD` | a `Declare` with no definition, or a definition that does not match its `Declare` |
 | `E-ISR-CALL` | call from a handler without `Save ... Restore` (also float maths) |
 | `E-BACKEND` | valid per the front end but not generated yet (see below) |
-| `E-EXTERN` | bad `Extern` or `Export` declaration (parameter or result type, `Reentrant`), two `Extern`s of one C name with different types, |
+| `E-EXTERN` | bad `Extern` or `Export` declaration: a type C cannot take, a default value, `Reentrant`/`Inline`/`NoInline`, a reserved C name (`main`, `basil_…`), or two `Extern`s of one C name with different types |
 | `E-EXPORT` | a name given to `Export` twice, or to `Export` and `Extern` |
-| `E-UNSUPPORTED` | reserved but not available (`BitOf`, `Declare` other than `Xtal`, ...) |
+| `E-UNSUPPORTED` | reserved but not available (`BitOf`, conversion to `String`), or a `Declare Name = value` whose value is not a number, text or True/False |
 | `W-CLOCK` | `Clock` differs from the `RSTOSC` speed and nothing sets the oscillator |
 | `W-REGNAME` | a declaration hides a register name |
 | `W-NOTCMP` | `Not x = 5` on an integer: `Not` complements `x` before the comparison; write `Not (x = 5)` or `(Not x) = 5` |
@@ -11221,15 +11844,18 @@ reports these rather than miscompiling them.
 
 ---
 
-# Appendix B: Test checklist
+# Appendix B: Hardware bring-up checklist
 
-Work down this list. Each item names what to observe.
+No part has run a basil program yet (see the introduction): what this manual describes was checked in simulators,
+and some library modules only as far as the simulators model them (each module's entry says so). This is the order in
+which to check it on a real part, on a PIC18F27Q10 unless an item names another. Each item says what to observe.
 
-**Build and size**
-1. `basil --version` prints `0.1.37`. `basil --check` on a program with a deliberate error prints a
-   code, line, column and caret.
-2. Compile `my_src/first_test/main.bas`; confirm `.hex`, `.S`, `.map` appear and the size line prints.
-3. Compile the same program with `-O0`; it should behave the same and be larger.
+**Tools and build**
+1. `basil --version` prints the version this manual is for (0.1.312), and `basil --doctor` ends with `ready: yes`.
+   `basil --check` on a program with a deliberate error prints a code, line, column and caret.
+2. Build the program of *First program*; `blink.hex`, `blink.S`, `blink.lst` and `blink.map` appear and the size and
+   the flash and RAM bars print. Program it and see the LED on RB0 blink.
+3. Build the same program with `-O0` (or both at once with `--dual`); it behaves the same and is larger.
 
 **Language (all verifiable on the bench with one LED and a scope or serial port)**
 4. Blink with `DelayMS(500)` at your `Clock`: measure the period (should be 1.000 s). Repeat at 64, 32, 16, 8, 4, 1 MHz.
@@ -11239,7 +11865,8 @@ Work down this list. Each item names what to observe.
 8. Arrays: initialiser, `Bound`, `Const` array read, copy; string append and compare.
 9. Structure and union field access; `ByRef` parameter modifying the caller's variable.
 10. Float: `+ - * /`, comparison, conversion to integer, print the integer part.
-11. Interrupt: Timer0 interrupt toggling a pin; then a second priority; a call from the handler wrapped in `Save`.
+11. Interrupt: the Timer0 example of *Interrupts* (*A complete example*) with a pin toggled in the handler: a 4 ms
+    period on a scope; then a second priority; a call from the handler wrapped in `Save`.
 
 **Library (hardware only; the simulator cannot show these)**
 12. `serial`: 9600 and 115200 baud at 16 MHz and 64 MHz; check the characters and the error at each.
@@ -11250,12 +11877,93 @@ Work down this list. Each item names what to observe.
 16. `i2c`: `I2cPing` against a known device; read a register; remove the pull-up and confirm status 1.
 17. `spi`: loop MOSI to MISO and confirm `SpiTransfer` returns what was sent, in all four modes.
 18. `eeprom`: write, power-cycle, read back; byte and word forms; an out-of-range address.
-    `flashwrite`: erase the last sector, write and update words, power-cycle, read back; confirm the program still runs after a write (errata 1.9.1).
-19. `timer`: Timer0/1/2 flag periods; Timer1 as an external counter on RC0; gate and pulse measurement.
-20. `lcd` and `oled`: text, cursor, custom character, contrast, invert, flip.
-    `dma` (Q41): `DmaCopy` between two arrays on each of the four channels, `DmaDone` going to 1 when the bytes have arrived; a refused copy on a busy channel; `PRLOCKED` set afterwards.
+19. `flashwrite`: erase the last sector, write and update words, power-cycle, read back; confirm the program still
+    runs after a write (errata 1.9.1).
+20. `timer`: Timer0/1/2 flag periods; Timer1 as an external counter on RC0; gate and pulse measurement.
+21. `lcd` and `oled`: text, cursor, custom character, contrast, invert, flip.
+22. `dma` (PIC18-Q41): `DmaCopy` between two arrays on each of the four channels, `DmaDone` going to 1 when the bytes have arrived; a refused copy on a busy channel; `PRLOCKED` set afterwards.
     `DmaCopyFlash` from a `Const` table; `DmaCopyEeprom` of bytes written with `EepromWrite` (the first check of the offset convention); `DmaOnTrigger` feeding the UART1 transmit buffer (`DmaTrigU1Tx`, `DmaFixedDst + DmaOnce`) and filling a buffer from the receive buffer (`DmaFixedSrc + DmaOnce`), `DmaDone` going to 1 at the end; `DmaAbortOn` with a second trigger stopping a feed part-way, `DmaAborted` returning 1 once. Data movement has not been seen on any part.
-21. `intosc`/`system`: `Clock` at several values; `SysClockHz()` and `SysClockOk()` agree with a scope;
+23. `intosc`/`system`: `Clock` at several values; `SysClockHz()` and `SysClockOk()` agree with a scope;
     `SysResetCause()` after power-on, MCLR and a watchdog reset.
 
 Record anything that disagrees with this manual as a bug against the entry it came from.
+
+---
+
+# Appendix C: All diagnostic codes
+
+<!-- Generated from docs/DIAGNOSTICS.md: change the codes there, then copy the tables here (the test
+     `manual_lists_every_diagnostic_code` checks that the two agree). -->
+
+Every code the compiler reports, by area. `basil --explain CODE` prints the row of any of them. Warnings can be
+turned off one by one with `#option Warn.<id> = false`.
+
+## Source text
+
+| Code | Meaning |
+|---|---|
+| E-LEX | Bad character, unterminated string or comment, number too large |
+| E-SYNTAX | The text does not match the grammar |
+| E-RESERVED | A reserved word used as a name |
+| E-ORDER | Headers, includes, declarations and statements out of order |
+| E-PP, E-PP-ERROR | Preprocessor misuse (including a bad `#if` expression), `#error` |
+| E-OPTION | Unknown `#option` or bad value |
+| W-PP-WARNING | `#warning` |
+
+## Program structure
+
+| Code | Meaning |
+|---|---|
+| E-NODEVICE, E-DEVICE | No `Device`, or no description file for it / it disagrees |
+| E-CLOCK | `Clock` not a positive number, two different values, or a value of 1000 or more (a speed in Hz where MHz is meant) |
+| W-CLOCK | `Clock` differs from the speed `RSTOSC` starts the part at and nothing sets the oscillator (`Include "intosc"` or a write to `OSCFRQ` / `OSCCON1`); see `docs/CLOCK.md` |
+| E-CONFIG | Unknown configuration setting or value, setting given twice, `MVECEN = ON` with a handler, `XINST = ON` (the extended instruction set) |
+| E-INCLUDE | Module not found, include cycle, name mismatch, program included |
+| E-EDATA | `EData` on a part with no data EEPROM, an offset or item outside the EEPROM, a value that is not a byte, or one byte given twice |
+| W-REGNAME | A declaration reuses a device register's name and hides the register |
+| E-REDECL, E-UNDECLARED, E-AMBIG, E-PRIVATE | Name clash, unknown name, same name in two modules, Private access |
+| E-VIS, E-NESTED | `Public`/`Private` on a local; routine or type declared inside a routine |
+| E-RAM | Global variables exceed the device's usable RAM |
+| E-ROM | The program does not fit the device's program memory (the build summary shows the sizes) |
+| E-RECURSION | Call cycle without `Reentrant` (D13) |
+| E-FORWARD | `Declare` never defined, or a definition that differs from its `Declare` |
+| E-STACK | The hardware return stack can need more levels than the device has (31 on the Q10, 127 on the PIC18-Q41, `hw_stack` in the device file): deepest call chain of the main program (library helpers included) plus one level per interrupt priority and that handler's own chain |
+
+## Types and expressions
+
+| Code | Meaning |
+|---|---|
+| E-TYPE | Wrong type for the operation or assignment |
+| E-MIX | Boolean mixed with a number (D11) |
+| W-NOTCMP | The left side of a comparison is an unparenthesised `Not` of an integer (`Not x = 5`): `Not` binds tighter, so it complements `x` and then compares. Write `Not (x = 5)` to negate the comparison or `(Not x) = 5` to keep the meaning. Not raised for a Boolean or a Bit, where both readings agree (`Warn.NotCmp`) |
+| E-SIGN | Signed and unsigned operands that cannot be combined (D16) |
+| E-CONST-EXPR, E-CONST-RANGE, E-CONST, E-CONST-ARRAY | Not constant; constant does not fit; bad constant declaration |
+| E-DIM-ARRAY | An array or structure initialiser has a different number of values than the array has elements or the structure has fields |
+| E-OVERLOAD | No overload of a routine accepts the arguments of a call |
+| E-NARROW / W-NARROW | Value may not fit the target (error under `Strict`) |
+| E-DIV0 | Constant division by zero |
+| E-BOUNDS | Constant index, bit or modifier outside the object |
+| E-NOMEMBER, E-NOTVALUE | No such field/modifier/register bit; a type, module or interrupt used as a value |
+| E-ASSIGN, E-READONLY, E-ALIAS, E-ADDR | Bad assignment target, read-only target, bad alias or promotion, no address |
+| E-DIM, E-STRUCT, E-SYMBOL | Bad `Dim`, empty structure, bad `Symbol` |
+| E-BITFIELD | Bad `Bits(n)` structure field: an array of bit-fields, more than one width, or a width outside 1 to 8 |
+
+## Statements and routines
+
+| Code | Meaning |
+|---|---|
+| E-COND | Condition is not Boolean |
+| E-LOOP, E-EXIT, E-LABEL | `Break`/`Continue` outside a loop, `Exit` outside a routine, missing or duplicate label |
+| E-RETURN | `Return` in a routine that has no `GoSub` |
+| E-FOR, E-LOOPVAR | Bad `For` variable or step; loop variable modified inside its loop |
+| E-CASE-OVERLAP, E-CASE-RANGE, W-CASE-ELSE | Overlapping `Case`, empty range, `Else` that cannot run |
+| E-CALL, E-ARGS, E-PARAM, E-STMT | Misused call, wrong argument count, bad parameter or argument, expression used as a statement |
+| E-RESULT | `Result` outside a Function |
+| W-NORESULT | Function never assigns its result |
+| E-ISR-CALL, E-ISR-PRIO, E-ENABLE | Interrupt rules (D22), priorities, `Enable` of a non-interrupt |
+| E-SAVE, E-ASM | Bad `Save` item, unknown register in `Asm Preserves` |
+| E-EXTERN | Bad `Extern` or `Export` declaration: a parameter or result type C cannot take, a default value, `Reentrant`, `Inline` or `NoInline`, a name the generated C stub uses (`main`, `basil_…`), two `Extern`s of one C name with different types, or a 24-bit value crossing to C on the dsPIC33 (calling C, ABI.md §7) |
+| E-EXPORT | A name exported twice, or both exported and declared `Extern`, or an `Export` whose C name the program already uses |
+| E-PIN, W-NOPULLUP | `PinMode`, `PinSet`, `PinClear` or `PinPullup` of a pin the device does not have (constant pin number); a pull-up (`PinMode`, `PinPullup`) on a port with no `WPUx` register |
+| E-UNSUPPORTED | Feature reserved but not specified (`BitOf`) or not built yet |
+| E-BACKEND | Accepted by the front end but not generated by the code generator yet: a bit passed `ByRef`, a call inside the index of a bit, a String or structure function result in an `ElseIf` or `Until` condition, and similar rare forms. The compiler reports them rather than miscompiling them |

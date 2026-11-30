@@ -1909,11 +1909,38 @@ impl<'a> Lowerer<'a> {
         }
     }
 
+    /// A constant whose folded value is wrong at its evaluation width: an integer `Not` folded at the type's width
+    /// (`Not 0` is 255 as a Byte) and evaluated wider (`w = Not 0` is $FFFF). It is lowered as an expression instead.
+    fn const_needs_width(&self, e: &Expr) -> bool {
+        let wider = |e: &Expr| match (self.a.widths.get(&e.id), self.a.types.get(&e.id).and_then(nat)) {
+            (Some(&w), Some((nw, _))) => w > nw,
+            _ => false,
+        };
+        match &e.kind {
+            ExprKind::Unary(UnOp::Not, x) => (matches!(self.a.types.get(&e.id), Some(Ty::Int(..))) && wider(e)) || self.const_needs_width(x),
+            ExprKind::Unary(UnOp::Neg | UnOp::Plus, x) => self.const_needs_width(x),
+            // As sema's `has_int_not`: a shift count is not evaluated at the shifted value's width.
+            ExprKind::Binary(op, l, r) if !op.is_relational() => self.const_needs_width(l) || (!matches!(op, BinOp::Shl | BinOp::Shr) && self.const_needs_width(r)),
+            _ => false,
+        }
+    }
+
     pub fn expr(&mut self, e: &'a Expr) -> Option<Ex> {
         if let Some(c) = self.a.consts.get(&e.id) {
-            let ex = self.const_ex(e, c)?;
-            return Some(self.widen(e, ex));
+            if !self.const_needs_width(e) {
+                let ex = self.const_ex(e, c)?;
+                return Some(self.widen(e, ex));
+            }
+            // Worked out at its evaluation width; still a constant, also at -O0.
+            let mut ex = self.expr_tree(e)?;
+            crate::opt::fold_ex(&mut ex);
+            return Some(ex);
         }
+        self.expr_tree(e)
+    }
+
+    /// `expr` for a node that is not taken as its folded constant.
+    fn expr_tree(&mut self, e: &'a Expr) -> Option<Ex> {
         let ty = self.a.types.get(&e.id).cloned().unwrap_or(BYTE);
         let Some((nw, ns)) = nat(&ty) else {
             self.unsupported(e.span, &format!("an expression of type {ty}"));
@@ -2051,6 +2078,16 @@ impl<'a> Lowerer<'a> {
         let (w, sg) = nat(target)?;
         if *target == Ty::Float && !matches!(self.a.types.get(&e.id), Some(Ty::Float)) {
             return self.to_float(v, e.span);
+        }
+        // A number stored in a Bit is cut to its low bit, as a wider value is cut to a `Bits(n)` field or a smaller integer.
+        // A Bit holds only 0 or 1 (a bit of a byte is written by shifting the value into place), so every Bit target —
+        // variable, element, field or register bit — stores the same bit at every optimisation level.
+        if *target == Ty::Bit && matches!(self.a.types.get(&e.id), Some(Ty::Int(..))) {
+            let v8 = conv(v, 8, false);
+            return Some(match v8.as_const() {
+                Some(c) => Ex::konst(c & 1, 8, false),
+                None => Ex::new(ExK::Bin(BinKind::And, Box::new(v8), Box::new(Ex::konst(1, 8, false))), 8, false),
+            });
         }
         Some(conv(v, w, sg))
     }
@@ -2700,8 +2737,13 @@ impl<'a> Lowerer<'a> {
                     return Some(Ex { signed: false, ..x });
                 }
                 if name == "bit" {
-                    self.unsupported(e.span, "converting a number to Bit");
-                    return None;
+                    // Like the other integer conversions, Bit keeps the low bits of the number: its lowest one
+                    // (the rule a plain store into a Bit follows). Sema allows only 0 and 1 as constants.
+                    let v8 = conv(x, 8, false);
+                    return Some(match v8.as_const() {
+                        Some(c) => Ex::konst(c & 1, 8, false),
+                        None => Ex::new(ExK::Bin(BinKind::And, Box::new(v8), Box::new(Ex::konst(1, 8, false))), 8, false),
+                    });
                 }
                 let zero = Ex::konst(0, x.w, x.signed);
                 Some(Ex::boolean(ExK::Cmp(CmpKind::Ne, Box::new(x), Box::new(zero))))
@@ -2998,8 +3040,14 @@ impl<'a> Lowerer<'a> {
         // `s = s + x` appends in place. The target anywhere else on the right would be
         // overwritten before it is read.
         let same = |p: &StrSrc| matches!(p, StrSrc::Ram(q) if q.base == dst.base && q.off == dst.off && q.idx == dst.idx);
-        // Elements picked at run time can be the same string whatever their indices say.
-        let may_alias = |p: &StrSrc| matches!(p, StrSrc::Ram(q) if q.base == dst.base && (q.idx.is_some() || dst.idx.is_some()));
+        // Elements picked at run time can be the same string whatever their indices say. A `ByRef` parameter points at a
+        // string the caller chose: any variable, or what another `ByRef` parameter points at.
+        let via_ptr = |a: &Base, b: &Base| match (a, b) {
+            (Base::Ptr(x), Base::Ptr(y)) => x != y,
+            (Base::Ptr(_), Base::Var(_)) | (Base::Var(_), Base::Ptr(_)) => true,
+            _ => false,
+        };
+        let may_alias = |p: &StrSrc| matches!(p, StrSrc::Ram(q) if (q.base == dst.base && (q.idx.is_some() || dst.idx.is_some())) || via_ptr(&q.base, &dst.base));
         let keep = parts.first().is_some_and(same);
         if parts.iter().skip(1).any(|p| same(p) || may_alias(p)) {
             // Built in a hidden String of the target's size, then copied over it.

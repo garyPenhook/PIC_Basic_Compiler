@@ -89,6 +89,12 @@ A `Boolean` is the result of comparisons and of `And/Or/Xor/Not` on Booleans; it
 assigned a number. A `Bit` is a numeric 0/1. Converting between them is explicit
 (`Boolean(b)`, `Bit(flag)`) and free in generated code. (SF/NEW)
 
+A number stored in a `Bit` (a variable, a packed array element, a `Bits(1)` field or a bit of a variable or
+register) keeps its **low bit**, as a wider value stored in a `Bits(n)` field or a smaller integer is cut
+(W-NARROW): `bt = x` stores 0 when `x` is 2 and 1 when it is 3. The conversion `Bit(x)` of a number keeps the
+same low bit (a constant must be 0 or 1). For "any non-zero value" store a comparison through a Boolean:
+`bt = Bit(x <> 0)`. (0.1.310; `Bit(x)` 0.1.312)
+
 ### 3.2 Strings and arrays
 * Strings are null-terminated; `+` concatenates; `=` and `<>` compare. Element `s(i)` is
   zero-based. (SF)
@@ -232,7 +238,9 @@ conditions `not` sits below the comparisons (`not a = b` is `not (a = b)`) and t
 ### 5.2 Short-circuit evaluation (SF)
 In conditions (`If`, `While`, `Repeat…Until`, `If … GoTo`), `And`/`Or` over Booleans evaluate the
 right side only if needed. The order of evaluation of operands is otherwise left to right, and the
-compiler may reorder pure side-effect-free operands.
+compiler may reorder pure side-effect-free operands. In an assignment the value on the right is evaluated before the
+index of the target, so in `a(i) = F()` a change `F` makes to `i` selects the element written (0.1.311). A String or
+structure function result used inside a larger statement is evaluated before that statement (`MANUAL.md`, *Strings*).
 
 ### 5.3 Typing and evaluation width (decision D16)
 
@@ -253,6 +261,14 @@ This is the core efficiency rule of the language.
    * `B3 = B1 + B2`: 8-bit add; the result wraps modulo 256.
    * `If B1 + B2 > 300 Then`: a comparison evaluates its operands at the wider of the two sides
      (here 16 bits because `300` needs it), so the sum is evaluated at 16 bits.
+   * A constant expression follows the same rule wherever its value depends on the width, which is an
+     integer `Not`: `W = Not 0` stores $FFFF, as `W = Not Z` does for a `Byte` `Z` of 0, and so do
+     `Const M As Word = Not 0`, an initial or default value of a `Word`, a `Case Not 0` of a `Word`
+     subject and the comparison `Not 0 = $FFFF`. An untyped `Const N = Not 0` has its own type (`Byte`,
+     255), and a conversion starts its own width (`Word(Not 0)` is 255, as `Word(Not Z)` is). With a
+     `Float`, as with a variable: `F = Not 0` stores 255 (the integer side keeps its own width), and a
+     comparison with a `Float` works the integer side out at 32 bits, so `1000.0 < Not 0` holds as
+     `G < Not Z` does. (0.1.310; the Float comparison 0.1.312)
 4. **Overflow diagnostics.** Where range analysis shows an operation *can* overflow its
    evaluation width, the compiler warns (W-OVF) and names the operation; add a wider operand,
    target or an explicit `Word(…)`/`LongWord(…)` conversion to silence it. The programmer, not the

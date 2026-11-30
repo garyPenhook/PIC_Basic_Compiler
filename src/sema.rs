@@ -647,7 +647,9 @@ impl<'p, 'd> Sema<'p, 'd> {
             1 => return Some(Some(found[0].1)),
             _ => {
                 let names: Vec<String> = found.iter().filter_map(|(u, _)| self.proj.units[*u].unit.name.as_ref().map(|n| n.name.clone())).collect();
-                self.diags.error("E-AMBIG", span, format!("`{key}` is declared in several included modules ({}); qualify it, e.g. `{}.{key}`", names.join(", "), names.first().cloned().unwrap_or_default()));
+                // `key` is folded to lower case; name it as the first module spells it.
+                let shown = self.a.symbols[found[0].1].name.clone();
+                self.diags.error("E-AMBIG", span, format!("`{shown}` is declared in several included modules ({}); qualify it, e.g. `{}.{shown}`", names.join(", "), names.first().cloned().unwrap_or_default()));
                 return None;
             }
         }
@@ -1115,7 +1117,7 @@ impl<'p, 'd> Sema<'p, 'd> {
                             return;
                         }
                         if self.assign_ok(&t, &ei, e.span, "constant") {
-                            let val = coerce_const(&t, val);
+                            let val = self.stored_const(&t, e, val);
                             self.declare(&it.name, vis, SymKind::Const { ty: t, val, typed: true });
                         }
                     }
@@ -1157,7 +1159,7 @@ impl<'p, 'd> Sema<'p, 'd> {
                         continue;
                     };
                     if self.assign_ok(&elem, &ei, e.span, "element") {
-                        vals.push(coerce_const(&elem, v));
+                        vals.push(self.stored_const(&elem, e, v));
                     } else {
                         ok = false;
                     }
@@ -1215,7 +1217,7 @@ impl<'p, 'd> Sema<'p, 'd> {
                 failed = true;
                 break;
             }
-            vals.push(coerce_const(&elem, v));
+            vals.push(self.stored_const(&elem, body, v));
         }
         self.scopes.pop();
         if failed {
@@ -1367,10 +1369,12 @@ impl<'p, 'd> Sema<'p, 'd> {
                 } else if matches!(vty, Ty::Struct(_) | Ty::EventVar(_)) {
                     self.diags.error("E-DIM", e.span, format!("a {vty} cannot have an initial value here"));
                 } else if let Some(ei) = self.check_expr(e) {
-                    if ei.val.is_none() {
-                        self.diags.error("E-CONST-EXPR", e.span, "an initial value must be known at compile time");
+                    if let Some(v) = ei.val.clone() {
+                        if self.assign_ok(&vty, &ei, e.span, "initial value") {
+                            self.stored_const(&vty, e, v);
+                        }
                     } else {
-                        self.assign_ok(&vty, &ei, e.span, "initial value");
+                        self.diags.error("E-CONST-EXPR", e.span, "an initial value must be known at compile time");
                     }
                 }
             }
@@ -1437,6 +1441,9 @@ impl<'p, 'd> Sema<'p, 'd> {
                 self.diags.error("E-CONST-EXPR", e.span, "an initial value must be known at compile time");
             } else if self.assign_ok(lty, &ei, e.span, what) {
                 self.annotate_assignment(lty, &ei, e);
+                if let Some(v) = ei.val.clone() {
+                    self.stored_const(lty, e, v);
+                }
             }
         }
     }
@@ -1454,10 +1461,12 @@ impl<'p, 'd> Sema<'p, 'd> {
         }
         for e in items {
             let Some(ei) = self.check_expr(e) else { continue };
-            if ei.val.is_none() {
-                self.diags.error("E-CONST-EXPR", e.span, "an initial value must be known at compile time");
+            if let Some(v) = ei.val.clone() {
+                if self.assign_ok(elem, &ei, e.span, "initial value") {
+                    self.stored_const(elem, e, v);
+                }
             } else {
-                self.assign_ok(elem, &ei, e.span, "initial value");
+                self.diags.error("E-CONST-EXPR", e.span, "an initial value must be known at compile time");
             }
         }
     }
@@ -1677,10 +1686,12 @@ impl<'p, 'd> Sema<'p, 'd> {
                     self.diags.error("E-PARAM", p.name.span, "a String or structure parameter cannot have a default value");
                     ok = false;
                 } else if let Some(ei) = self.check_expr(def) {
-                    if ei.val.is_none() {
-                        self.diags.error("E-CONST-EXPR", def.span, "a default value must be known at compile time");
+                    if let Some(v) = ei.val.clone() {
+                        if self.assign_ok(&base, &ei, def.span, "default value") {
+                            self.stored_const(&base, def, v);
+                        }
                     } else {
-                        self.assign_ok(&base, &ei, def.span, "default value");
+                        self.diags.error("E-CONST-EXPR", def.span, "a default value must be known at compile time");
                     }
                 }
             } else if seen_default {
@@ -2255,6 +2266,11 @@ impl<'p, 'd> Sema<'p, 'd> {
                     if !this.assign_ok(&t, &ei, e.span, "Case value") {
                         return None;
                     }
+                    // Compared at the subject's width: the lowering pass works an integer `Not` out there too.
+                    let v = this.stored_const(&t, e, v);
+                    if let (Some(w), true) = (t.width(), this.has_int_not(e)) {
+                        this.set_width(e, w);
+                    }
                     match v {
                         CVal::Int(i) => Some(i),
                         CVal::Str(s) => Some(s.bytes().next().map(|b| b as i128).unwrap_or(0)),
@@ -2404,7 +2420,9 @@ impl<'p, 'd> Sema<'p, 'd> {
 
     /// Records the D16 evaluation width for an expression stored into `target`.
     fn annotate_assignment(&mut self, target: &Ty, v: &EI, e: &'p Expr) {
-        if v.val.is_some() {
+        // A constant is stored as its value, except one with an integer `Not` in it: the complement depends on the width it is
+        // worked out at (`w = Not 0` is $FFFF in a Word, as `Not z` is), so it needs the evaluation width like any other expression.
+        if v.val.is_some() && !self.has_int_not(e) {
             return;
         }
         if let (Some(tw), Some(vw)) = (target.width(), v.ty.width())
@@ -2413,6 +2431,83 @@ impl<'p, 'd> Sema<'p, 'd> {
         {
             self.set_width(e, tw.max(vw));
         }
+    }
+
+    /// Whether `e` has a bitwise `Not` of an integer among the arithmetic and bitwise nodes `set_width` reaches.
+    fn has_int_not(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Binary(op, l, r) if !op.is_relational() => self.has_int_not(l) || (!matches!(op, BinOp::Shl | BinOp::Shr) && self.has_int_not(r)),
+            ExprKind::Unary(UnOp::Not, x) => matches!(self.a.types.get(&e.id), Some(Ty::Int(..))) || self.has_int_not(x),
+            ExprKind::Unary(UnOp::Neg | UnOp::Plus, x) => self.has_int_not(x),
+            _ => false,
+        }
+    }
+
+    /// The bits of the constant expression `e` worked out at `w` bits as the generated code works it out (D16): an integer
+    /// `Not` complements all `w` bits, the other operations wrap at `w` bits with the node's own signedness. `None` when a part
+    /// is not a constant integer or a division is by zero.
+    fn fold_at(&self, e: &Expr, w: u8) -> Option<i128> {
+        let m = (1i128 << w) - 1;
+        if !self.has_int_not(e) {
+            return self.a.consts.get(&e.id)?.as_int().map(|c| c & m);
+        }
+        let signed = matches!(self.a.types.get(&e.id), Some(Ty::Int(_, true)));
+        let sx = |v: i128| if v >= 1i128 << (w - 1) { v - (1i128 << w) } else { v };
+        match &e.kind {
+            ExprKind::Unary(UnOp::Not, x) => Some(!self.fold_at(x, w)? & m),
+            ExprKind::Unary(UnOp::Neg, x) => Some(-self.fold_at(x, w)? & m),
+            ExprKind::Unary(UnOp::Plus, x) => self.fold_at(x, w),
+            ExprKind::Binary(op @ (BinOp::Shl | BinOp::Shr), l, r) => {
+                let (a, n) = (self.fold_at(l, w)?, self.a.consts.get(&r.id)?.as_int()?);
+                if n < 0 {
+                    return None;
+                }
+                Some(match op {
+                    BinOp::Shl if n >= i128::from(w) => 0,
+                    BinOp::Shl => (a << n) & m,
+                    _ if signed => (sx(a) >> n.min(i128::from(w) - 1)) & m,
+                    _ if n >= i128::from(w) => 0,
+                    _ => a >> n,
+                })
+            }
+            ExprKind::Binary(op, l, r) => {
+                let (a, b) = (self.fold_at(l, w)?, self.fold_at(r, w)?);
+                let (x, y) = if signed { (sx(a), sx(b)) } else { (a, b) };
+                Some(match op {
+                    BinOp::Add => (a + b) & m,
+                    BinOp::Sub => (a - b) & m,
+                    BinOp::Mul => (a * b) & m,
+                    BinOp::And => a & b,
+                    BinOp::Or => a | b,
+                    BinOp::Xor => a ^ b,
+                    BinOp::Div if y != 0 => (x / y) & m,
+                    BinOp::Mod if y != 0 => (x % y) & m,
+                    _ => return None,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// The value the constant expression `e` gives an integer of type `t` it is stored in (a typed `Const`, a `Const` array
+    /// element, an initial value, a default value, a `Case` value): one with an integer `Not` in it is worked out at the
+    /// evaluation width, max(`t`, its own width), and cut to `t`, so `Const M As Word = Not 0` is $FFFF as `w = Not 0` is.
+    /// That value replaces the folded one the lowering pass reads for `e`. Anything else is `coerce_const`.
+    fn stored_const(&mut self, t: &Ty, e: &Expr, v: CVal) -> CVal {
+        if let Ty::Int(tw, ts) = *t
+            && self.has_int_not(e)
+        {
+            let ew = self.a.types.get(&e.id).and_then(Ty::width).unwrap_or(8);
+            if let Some(bits) = self.fold_at(e, tw.max(ew)) {
+                let mut c = bits & ((1i128 << tw) - 1);
+                if ts && c >= 1i128 << (tw - 1) {
+                    c -= 1i128 << tw;
+                }
+                self.a.consts.insert(e.id, CVal::Int(c));
+                return CVal::Int(c);
+            }
+        }
+        coerce_const(t, v)
     }
 
     /// Pushes an evaluation width down through arithmetic and bitwise nodes. Comparisons and
@@ -2764,12 +2859,27 @@ impl<'p, 'd> Sema<'p, 'd> {
                 self.set_width(l, w);
                 self.set_width(r, w);
             }
-            let v = match (&a.val, &b.val) {
+            // A constant operand with an integer `Not` in it is worked out at the comparison's width, as a variable one is:
+            // `Not 0 = $FFFF` holds as `Not z = $FFFF` does for a Byte z of 0.
+            let at_width = |this: &Self, e: &Expr, v: &Option<CVal>| match (&ct, v) {
+                (Ty::Int(w, s), Some(CVal::Int(_))) if this.has_int_not(e) => {
+                    this.fold_at(e, *w).map(|b| CVal::Int(if *s && b >= 1i128 << (w - 1) { b - (1i128 << w) } else { b })).or_else(|| v.clone())
+                }
+                // Against a Float the integer side is worked out at 32 bits and converted by its own signedness,
+                // as `g < Not z` is at run time.
+                (Ty::Float, Some(CVal::Int(_))) if this.has_int_not(e) => {
+                    let s = matches!(this.a.types.get(&e.id), Some(Ty::Int(_, true)));
+                    this.fold_at(e, 32).map(|b| CVal::Int(if s && b >= 1i128 << 31 { b - (1i128 << 32) } else { b })).or_else(|| v.clone())
+                }
+                _ => v.clone(),
+            };
+            let (av, bv) = (at_width(self, l, &a.val), at_width(self, r, &b.val));
+            let v = match (&av, &bv) {
                 (Some(x), Some(y)) => Some(cmp(x.as_f64()?, y.as_f64()?)),
                 _ => None,
             };
             // Whole numbers compare exactly (f64 is not exact above 2^53).
-            let v = match (&a.val, &b.val) {
+            let v = match (&av, &bv) {
                 (Some(CVal::Int(x)), Some(CVal::Int(y))) => Some(match op {
                     BinOp::Eq => x == y,
                     BinOp::Ne => x != y,

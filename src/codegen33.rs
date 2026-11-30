@@ -1608,6 +1608,10 @@ impl<'p> G<'p> {
             crate::codegen::stmt_calls(body, &mut roots);
             let mut lines = Vec::new();
             crate::opt::collect_asm(body, &mut lines);
+            // An `Asm` block can call any routine whose address the program takes.
+            if !lines.is_empty() {
+                roots.extend(crate::opt::address_taken(self.p));
+            }
             for l in lines {
                 for tok in l.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).filter(|t| !t.is_empty()) {
                     if let Some(f) = self.p.funcs.iter().position(|f| f.asm == tok) {
@@ -1616,15 +1620,11 @@ impl<'p> G<'p> {
                 }
             }
         }
-        // The frames of the roots and of everything they call.
+        // The frames of the roots and of everything they reach (by name, from `Asm`, through C or through an address).
         let mut all: BTreeSet<FuncId> = BTreeSet::new();
-        let mut stack: Vec<FuncId> = roots.into_iter().collect();
-        while let Some(f) = stack.pop() {
-            if f < self.p.funcs.len() && all.insert(f) {
-                let mut c = BTreeSet::new();
-                crate::codegen::stmt_calls(&self.p.funcs[f].body, &mut c);
-                stack.extend(c);
-            }
+        for f in roots.into_iter().filter(|&f| f < self.p.funcs.len()) {
+            all.insert(f);
+            all.extend(self.reach[f].iter().copied());
         }
         for (i, v) in self.p.vars.iter().enumerate() {
             if v.owner.is_some_and(|o| all.contains(&o)) {
@@ -1923,6 +1923,8 @@ fn generate_with(p: &Program, tgt: &Target, want_tblp: bool) -> (Generated, bool
             c
         })
         .collect();
+    // C and `Asm` can also call any routine whose address the program takes.
+    let direct = crate::codegen::with_indirect_calls(p, &direct);
     let reach: Vec<BTreeSet<FuncId>> = (0..nf)
         .map(|f| {
             let mut seen = BTreeSet::new();

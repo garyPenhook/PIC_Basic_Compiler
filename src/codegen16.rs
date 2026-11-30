@@ -431,17 +431,27 @@ fn generate_placed(p: &Program, tgt: &Target, affinity: bool, pow2_div: bool) ->
     let nvars = p.vars.len();
     let nf = p.funcs.len();
     // What this core does not have: C interop (the link goes through xc8-cc and the PIC18 ABI), and priorities (one vector).
-    let unsupported = if p.c_link() {
-        Some("calling C (CFile, Extern, Export) is not supported on the enhanced mid-range core yet")
-    } else if p.isrs.len() > 1 {
-        Some("the enhanced mid-range core has a single interrupt vector, so a program can have one Interrupt handler")
-    } else if p.isrs.iter().any(|x| x.1 != Level::Single) {
-        Some("the enhanced mid-range core has no interrupt priorities; leave out ipLow/ipHigh")
-    } else {
-        None
-    };
-    if let Some(msg) = unsupported {
-        return (Generated { out: Output { text: String::new(), words: 0, labels: HashMap::default(), func_words: vec![] }, stack_levels: 0, objs: vec![], layout: Layout::default(), errors: vec![(Span::default(), msg.to_string())], debug: Default::default() }, false);
+    // Each error points at the declaration it is about (the routine's span), not at 0:0.
+    let at = |f: FuncId| p.funcs[f].span;
+    let mut unsupported: Vec<(Span, String)> = Vec::new();
+    if p.c_link() {
+        let msg = "calling C (CFile, Extern, Export) is not supported on the enhanced mid-range core yet";
+        let first = p.ext_funcs.iter().copied().chain(p.exports.iter().map(|x| x.func)).map(at).min_by_key(|s| (s.file, s.line, s.col));
+        unsupported.push((first.unwrap_or_default(), msg.to_string()));
+    }
+    // The first handler in the source is the one kept; each later one is reported.
+    let mut handlers: Vec<Span> = p.isrs.iter().map(|&(f, _)| at(f)).collect();
+    handlers.sort_by_key(|s| (s.file, s.line, s.col));
+    for &s in handlers.iter().skip(1) {
+        unsupported.push((s, "the enhanced mid-range core has a single interrupt vector, so a program can have one Interrupt handler".to_string()));
+    }
+    for &(f, l) in &p.isrs {
+        if l != Level::Single {
+            unsupported.push((at(f), "the enhanced mid-range core has no interrupt priorities; leave out ipLow/ipHigh".to_string()));
+        }
+    }
+    if !unsupported.is_empty() {
+        return (Generated { out: Output { text: String::new(), words: 0, labels: HashMap::default(), func_words: vec![] }, stack_levels: 0, objs: vec![], layout: Layout::default(), errors: unsupported, debug: Default::default() }, false);
     }
     let (g1, items1) = run_pass(p, tgt, None, [0; 4], vec![BTreeSet::new(); nf + 1], pow2_div);
     let pow2_div_used = g1.pow2_div_used;
@@ -455,7 +465,7 @@ fn generate_placed(p: &Program, tgt: &Target, affinity: bool, pow2_div: bool) ->
     for &(f, _) in &p.isrs {
         isr_mask[f] = true;
     }
-    let indep = independent(&g1.calls, &isr_mask);
+    let indep = independent(&crate::codegen::with_indirect_calls(p, &g1.calls), &isr_mask);
     let pass1_errors = g1.errors.clone();
     drop(g1);
     let mut errors: Vec<(Span, String)> = Vec::new();

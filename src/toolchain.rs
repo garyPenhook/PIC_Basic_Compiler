@@ -276,7 +276,7 @@ pub fn xc_dsc_roots() -> Vec<PathBuf> {
     }
 }
 
-/// The `xc-dsc-gcc` driver, which assembles and links the dsPIC33 output: `--xc-dsc`, `BASIL_XCDSC`, the settings file,
+/// The `xc-dsc-gcc` driver, which assembles and links the dsPIC33 output: `cli` (no command-line flag passes one yet), `BASIL_XCDSC`, the settings file,
 /// `PATH`, then the newest MPLAB XC-DSC install.
 pub fn resolve_xc_dsc(cli: Option<&Path>) -> Result<PathBuf, String> {
     let name = exe("xc-dsc-gcc");
