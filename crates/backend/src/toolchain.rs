@@ -364,7 +364,7 @@ mod tests {
     #[test]
     fn packs_needed_groups_by_pack_and_version() {
         let d = tmp("needed");
-        let body = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/devices/16F13113.toml")).unwrap();
+        let body = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devices/16F13113.toml")).unwrap();
         std::fs::write(d.join("A.toml"), &body).unwrap();
         std::fs::write(d.join("B.toml"), &body).unwrap();
         std::fs::write(d.join("A.expect.toml"), "not a device").unwrap();

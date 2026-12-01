@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "crates/devdesc", "tools/devgen"]
+members = [".", "crates/devdesc", "crates/backend", "tools/devgen"]
 
 [package]
 name = "basil"
@@ -8,3 +8,4 @@ edition = "2024"
 
 [dependencies]
 devdesc = { path = "crates/devdesc" }
+backend = { path = "crates/backend" }

@@ -1,28 +1,17 @@
 //! basil front end: lexer, parser, AST and semantic analysis (milestone M3).
+//!
+//! The back end (IR, optimiser, code generators, assembler driver) lives in the `backend` crate and is re-exported
+//! here under its old module names, so `basil::codegen`, `basil::ir` and the rest keep working.
 
-pub mod asm;
+pub use backend::{asm, codegen, codegen16, codegen33, cycles, diag, driver, dwarf, expand, fxhash, ir, listing, opt, outline, peephole, toolchain, types};
+
 pub mod ast;
-pub mod cycles;
-pub mod codegen;
-pub mod codegen16;
-pub mod codegen33;
-pub mod diag;
-pub mod dwarf;
-pub mod driver;
 pub mod embedded;
 pub mod explain;
-pub mod fxhash;
-pub mod ir;
 pub mod lexer;
-pub mod listing;
 pub mod lower;
-pub mod opt;
 pub mod parser;
-pub mod outline;
-pub mod peephole;
 pub mod pp;
 pub mod project;
 pub mod sema;
 pub mod suggest;
-pub mod toolchain;
-pub mod types;

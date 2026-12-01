@@ -361,7 +361,7 @@ impl<'p> G<'p> {
                 }
             }
             ExK::Load(p) => self.load_place(p, e),
-            ExK::Abs(x) => self.ev(&crate::lower::abs_expand((**x).clone())),
+            ExK::Abs(x) => self.ev(&crate::expand::abs_expand((**x).clone())),
             ExK::Neg(x) => {
                 let x = fit(x, e.w);
                 self.ev(&x);
@@ -660,7 +660,7 @@ impl<'p> G<'p> {
         let twice_ok = |g: &Self, x: &Ex| crate::ir::reread_safe(&g.p.vars, x);
         if a.signed || b.signed {
             if twice_ok(self, a) && twice_ok(self, b) {
-                self.ev(&crate::lower::minmax_expand(max, a.clone(), b.clone()));
+                self.ev(&crate::expand::minmax_expand(max, a.clone(), b.clone()));
                 return;
             }
             // Flip the sign bits: the unsigned order of the flipped values is the signed order of the values.

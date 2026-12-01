@@ -1619,7 +1619,7 @@ impl<'p> Gen<'p> {
             ExK::Conv(inner) => self.gen_conv(inner, e.w, e.signed),
             ExK::Abs(x) => {
                 if !self.tgt.opt {
-                    self.gen_val(&crate::lower::abs_expand((**x).clone()));
+                    self.gen_val(&crate::expand::abs_expand((**x).clone()));
                     return;
                 }
                 self.gen_val(x);
@@ -2454,7 +2454,7 @@ impl<'p> Gen<'p> {
     fn gen_minmax(&mut self, max: bool, a: &Ex, b: &Ex) {
         // The mask form reads each operand twice: only when that is harmless.
         if !self.tgt.opt && crate::ir::reread_safe(&self.p.vars, a) && crate::ir::reread_safe(&self.p.vars, b) {
-            self.gen_val(&crate::lower::minmax_expand(max, a.clone(), b.clone()));
+            self.gen_val(&crate::expand::minmax_expand(max, a.clone(), b.clone()));
             return;
         }
         if a.w != 8 || a.signed {

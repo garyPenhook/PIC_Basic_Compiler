@@ -128,7 +128,7 @@ pub enum BinKind {
     Shl,
     Shr,
     /// `Min` / `Max` of any width and signedness. The back ends read each operand once when it matters
-    /// ([`reread_safe`]); otherwise PIC18 `-O0` and signed PIC16 ones use the mask form of `lower::minmax_expand`.
+    /// ([`reread_safe`]); otherwise PIC18 `-O0` and signed PIC16 ones use the mask form of `expand::minmax_expand`.
     Min,
     Max,
 }
@@ -181,7 +181,7 @@ pub enum ExK {
     Const(u32),
     Load(Place),
     Neg(Box<Ex>),
-    /// Magnitude of a signed value (`-O0` and the PIC16 back end expand it by `lower::abs_expand`).
+    /// Magnitude of a signed value (`-O0` and the PIC16 back end expand it by `expand::abs_expand`).
     Abs(Box<Ex>),
     /// Bitwise complement.
     Com(Box<Ex>),

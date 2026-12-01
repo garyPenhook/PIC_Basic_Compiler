@@ -392,7 +392,7 @@ mod tests {
     use crate::codegen::{Layout, Obj, Output};
 
     fn device(name: &str) -> Device {
-        Device::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("devices").join(format!("{name}.toml"))).unwrap()
+        Device::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../devices").join(format!("{name}.toml"))).unwrap()
     }
     fn generated(ranges: &[(Option<u32>, u32)]) -> Generated {
         Generated {
