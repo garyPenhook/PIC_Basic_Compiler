@@ -12,3 +12,7 @@ brackets = [
 tab_size = 4
 hard_tabs = false
 word_characters = ["_"]
+# Auto-indent: a line that opens a block indents the next one, a closing word outdents its own line. The language
+# server's on-type formatting then sets both lines exactly on Enter (a Case inside Select, End Select two levels out).
+increase_indent_pattern = "(?i)^\\s*((((Public|Private|Inline|NoInline|Reentrant|Export)\\s+)*(Sub|Function|Proc|Interrupt|Event|Structure)\\s)|((Else)?If\\b.*\\bThen\\s*(('|//).*)?$)|(Else\\s*(('|//).*)?$)|Select\\b|Case\\b|For\\b|While\\b|Repeat\\s*(('|//).*)?$|Do\\b|(Asm\\s*(('|//).*)?$)|Save\\s*\\()"
+decrease_indent_pattern = "(?i)^\\s*(End\\s+(If|Sub|Function|Select|Structure|Interrupt|Event|Asm|Proc)\\b|EndIf\\b|EndSelect\\b|EndProc\\b|Next\\b|Wend\\b|Loop\\b|Until\\b|Else\\b|ElseIf\\b|Restore\\b)"

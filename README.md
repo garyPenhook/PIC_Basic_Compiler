@@ -178,10 +178,15 @@ in `docs/MANUAL.md` and `vscode-extension/README.md`.
 ## Tools
 
 * **VS Code extension** (`vscode-extension/`): highlighting, snippets, keyword and register-name
-  case correction, formatting, diagnostics from `basil --check`, outline, go to definition, hover,
-  completion, signature help, Build / Check / Report commands, a New Project wizard, device and
-  programmer selection, programming (F8) and source-level debugging (F5) through Microchip's MPLAB
-  extension. Debug builds use `basil -g` (see *Debugging* in the manual).
+  case correction, formatting, diagnostics from `basil --check` with quick fixes from the compiler's
+  suggestions and `basil --explain` one click away, outline, go to definition, find references, rename,
+  hover, completion, signature help, semantic colours (registers, constants, parameters), inlay hints
+  (parameter names, and the program words each line became after a debug build), Build / Check / Report
+  commands, a New Project wizard, device and programmer selection, programming (F8) and source-level
+  debugging (F5) through Microchip's MPLAB extension. Debug builds use `basil -g` (see *Debugging* in the manual).
+* **Zed extension** (`zed-extension/`): a tree-sitter grammar, tasks, snippets and the language server
+  `basil-lsp`, which shares its code with the VS Code extension, so the editing features above are the same
+  in Zed (see *Editing in VS Code and Zed* in the manual).
 * **pic-config** (`tools/pic-config/`): a Qt 6 helper that turns drop-down choices into a `Config`
   line (or XC8 `#pragma config` lines) to paste into a program. Changed settings are marked and
   can be reverted one by one or all at once. Its Clock drop-down adds `Device`, `Clock` and

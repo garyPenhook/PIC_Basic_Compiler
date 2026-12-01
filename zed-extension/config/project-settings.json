@@ -6,7 +6,9 @@
       "tab_size": 4,
       "hard_tabs": false,
       "format_on_save": "off",
-      "language_servers": ["basil-lsp", "!swordfish-lsp"]
+      "language_servers": ["basil-lsp", "!swordfish-lsp"],
+      // Colours from the language server on top of the grammar's: registers, constants, parameters, library routines.
+      "semantic_tokens": "combined"
     },
     // The generated <program>.S is pic-as source, which asm-lsp does not understand: its diagnostics are noise, and with
     // NASM diagnostics on it runs `nasm` on the file in this folder, writing and deleting <program>.o (before basil 0.1.313
@@ -17,7 +19,12 @@
   },
   "lsp": {
     "basil-lsp": {
-      "initialization_options": { "compilerPath": "basil", "compilerArgs": [], "diagnostics": "onChange" }
+      // diagnostics: onChange | onSave | off. inlayHints.parameterNames: literals | all | off. Inlay hints show once
+      // "inlay_hints": { "enabled": true } is set (or toggled with editor: toggle inlay hints).
+      "initialization_options": {
+        "compilerPath": "basil", "compilerArgs": [], "diagnostics": "onChange",
+        "inlayHints": { "parameterNames": "literals", "codeSize": true }
+      }
     }
   }
 }

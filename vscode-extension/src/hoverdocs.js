@@ -76,10 +76,18 @@ function parseParams(params) {
   }
   parts.push(cur);
   for (const p of parts) {
-    const m = /^\s*(?:(ByRefConst|ByRef|ByVal)\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(?:As\s+(.+?))?\s*$/i.exec(p);
-    if (m) out.push({ name: m[2], mode: m[1] || '', type: m[3] || '' });
+    const m = PARAM.exec(p);
+    if (m) out.push({ name: m[2], mode: m[1] || '', type: m[4] || '', array: !!m[3], def: m[5] || '' });
   }
   return out;
+}
+
+/** One parameter: `[ByVal | ByRef | ByRefConst] Name [()] [As Type] [= constexpr]` (LANGUAGE.md). */
+const PARAM = /^\s*(?:(ByRefConst|ByRef|ByVal)\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(\(\s*\))?\s*(?:As\s+(.+?))?\s*(?:=\s*(.+?))?\s*$/i;
+
+/** A parameter as written: `ByRef buf() As Byte`, `ByVal n As Byte = 5`. */
+function paramText(p) {
+  return `${p.mode ? p.mode + ' ' : ''}${p.name}${p.array ? '()' : ''}${p.type ? ' As ' + p.type : ''}${p.def ? ' = ' + p.def : ''}`;
 }
 
 const PARAM_MODE = {
@@ -92,7 +100,7 @@ const paramMode = (p) => PARAM_MODE[p.mode.toLowerCase()] || PARAM_MODE.byval;
 
 function paramDoc(routine, p) {
   const mode = paramMode(p);
-  return `\`${(p.mode ? p.mode + ' ' : '') + p.name}${p.type ? ' As ' + p.type : ''}\`\n\nParameter of \`${routine.name}\`, ${mode}.`;
+  return `\`${paramText(p)}\`\n\nParameter of \`${routine.name}\`, ${mode}${p.array ? ', an array' : ''}${p.def ? `, ${p.def} when left out` : ''}.`;
 }
 
 /** The comment block just under a `Module` line: what the library does. */
@@ -114,4 +122,4 @@ function moduleDoc(text) {
   return out.join('\n');
 }
 
-module.exports = { hex, regDoc, bitDoc, configDoc, settingDoc, numberDoc, parseParams, paramMode, paramDoc, moduleDoc };
+module.exports = { hex, regDoc, bitDoc, configDoc, settingDoc, numberDoc, parseParams, paramText, paramMode, paramDoc, moduleDoc, PARAM };

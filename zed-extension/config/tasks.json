@@ -1,9 +1,13 @@
 [
-  { "label": "basil: build", "command": "basil", "args": ["$ZED_FILE"], "cwd": "$ZED_DIRNAME", "reveal": "always", "use_new_terminal": false, "allow_concurrent_runs": false },
-  { "label": "basil: check (front end only)", "command": "basil", "args": ["--check", "$ZED_FILE"], "cwd": "$ZED_DIRNAME", "reveal": "always", "use_new_terminal": false },
-  { "label": "basil: debug build (-g)", "command": "basil", "args": ["-g", "$ZED_FILE"], "cwd": "$ZED_DIRNAME", "reveal": "always", "use_new_terminal": false },
-  { "label": "basil: resource report", "command": "basil", "args": ["--report", "$ZED_FILE"], "cwd": "$ZED_DIRNAME", "reveal": "always", "use_new_terminal": false },
+  { "label": "basil: build", "command": "basil", "args": ["$ZED_FILE"], "cwd": "$ZED_DIRNAME", "reveal": "always", "use_new_terminal": false, "allow_concurrent_runs": false, "tags": ["basil-program"] },
+  { "label": "basil: check (front end only)", "command": "basil", "args": ["--check", "$ZED_FILE"], "cwd": "$ZED_DIRNAME", "reveal": "always", "use_new_terminal": false, "tags": ["basil-program"] },
+  { "label": "basil: debug build (-g)", "command": "basil", "args": ["-g", "$ZED_FILE"], "cwd": "$ZED_DIRNAME", "reveal": "always", "use_new_terminal": false, "tags": ["basil-program"] },
+  { "label": "basil: dual build (release + debug)", "command": "basil", "args": ["--dual", "$ZED_FILE"], "cwd": "$ZED_DIRNAME", "reveal": "always", "use_new_terminal": false, "tags": ["basil-program"] },
+  { "label": "basil: resource report", "command": "basil", "args": ["--report", "$ZED_FILE"], "cwd": "$ZED_DIRNAME", "reveal": "always", "use_new_terminal": false, "tags": ["basil-program"] },
+  { "label": "basil: build + open listing", "command": "basil -g \"$ZED_FILE\" && zed \"$ZED_DIRNAME/$ZED_STEM.lst\"", "cwd": "$ZED_DIRNAME", "reveal": "always", "use_new_terminal": false, "tags": ["basil-program"] },
   { "label": "basil: build + open assembly", "command": "basil \"$ZED_FILE\" && zed \"$ZED_DIRNAME/$ZED_STEM.S\"", "cwd": "$ZED_DIRNAME", "reveal": "always", "use_new_terminal": false },
-  { "label": "basil: clean outputs", "command": "rm -f \"$ZED_STEM.hex\" \"$ZED_STEM.S\" \"$ZED_STEM.map\" \"$ZED_STEM.elf\"", "cwd": "$ZED_DIRNAME", "reveal": "never" },
+  { "label": "basil: explain selected code", "command": "basil", "args": ["--explain", "$ZED_SELECTED_TEXT"], "reveal": "always", "use_new_terminal": false },
+  { "label": "basil: doctor (tools and packs)", "command": "basil --doctor", "reveal": "always", "use_new_terminal": false },
+  { "label": "basil: clean outputs", "command": "rm -f \"$ZED_STEM\".hex \"$ZED_STEM\".S \"$ZED_STEM\"_basil.S \"$ZED_STEM\".map \"$ZED_STEM\".elf \"$ZED_STEM\".lst \"$ZED_STEM\".cmf \"$ZED_STEM\".hxl \"$ZED_STEM\".sym \"$ZED_STEM\"_debug.*", "cwd": "$ZED_DIRNAME", "reveal": "never" },
   { "label": "basil: version", "command": "basil --version", "reveal": "always", "use_new_terminal": false }
 ]

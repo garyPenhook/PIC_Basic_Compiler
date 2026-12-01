@@ -1,9 +1,12 @@
 id = "basil"
 name = "Basil"
-version = "0.1.0"
+version = "0.2.0"
 schema_version = 1
 authors = ["garyPenhook"]
-description = "Language support for the basil PIC BASIC compiler: highlighting, outline, diagnostics from basil --check, hover and completion."
+description = "Language support for the basil PIC BASIC compiler: highlighting, outline, diagnostics with quick fixes, hover, completion, go to definition, references, rename, signature help, inlay hints (parameter names, code size per line), semantic tokens, formatting and snippets."
+
+# Program shapes, offered on .bas files (the file name is the language's, in lower case).
+snippets = ["./snippets/basil.json"]
 
 # scripts/zed-install.sh points this at a local copy of ./grammar and keeps `rev` current.
 [grammars.basil]

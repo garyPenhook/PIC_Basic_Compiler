@@ -4,67 +4,106 @@ const fs = require('fs');
 const path = require('path');
 const cp = require('child_process');
 
-const { scan, caseEdits, indentLevels } = require('./scanner');
-const { parseSymbols, parseIncludes } = require('./symbols');
-const { CANONICAL, ALIASES, CONTEXTUAL, KEYWORDS, TYPES, DOCS } = require('./keywords');
-const { deviceOf, loadNames, loadInfo, devicesAbove } = require('./devicenames');
-const docs = require('./hoverdocs');
+// The language logic is in pure modules shared with the Zed language server (zed-extension/lsp/basil-lsp.js); this
+// file converts between them and the VS Code API, and holds the commands, project and debugging support.
+const { scan, caseEdits } = require('./scanner');
+const { deviceOf, devicesAbove } = require('./devicenames');
+const ws = require('./workspace');
+const F = require('./features');
+const { foldingRanges } = require('./folding');
+const S = require('./semantic');
+const { inlayHints } = require('./inlay');
+const { loadListing } = require('./listing');
+const { formatEdits, rangeFormatEdits, onTypeEdits } = require('./format');
+const { DiagnosticStore, Checker, explain, runBasil } = require('./compiler');
+const { quickFixes } = require('./quickfix');
 const proj = require('./project');
 
 const LANG = 'picbasic';
-const cfg = () => vscode.workspace.getConfiguration('picbasic');
+const EXPLAIN = 'picbasic-explain';
+const cfg = (scope) => vscode.workspace.getConfiguration('picbasic', scope);
 
-// --- keyword case ------------------------------------------------------------------------
+// --- conversions -------------------------------------------------------------------------------------
 
-const toRange = (e) => new vscode.Range(e.line, e.s, e.line, e.e);
-const toEdit = (e) => vscode.TextEdit.replace(toRange(e), e.text);
+const toPos = (p) => new vscode.Position(p.line, p.character);
+const toRange = (r) => new vscode.Range(r.start.line, r.start.character, r.end.line, r.end.character);
+const fromPos = (p) => ({ line: p.line, character: p.character });
+const fromRange = (r) => ({ start: fromPos(r.start), end: fromPos(r.end) });
+const toEdit = (e) => vscode.TextEdit.replace(toRange(e.range), e.newText);
+const toLocation = (l) => new vscode.Location(vscode.Uri.file(l.file), toRange(l.range));
+/** A location in `doc` or another file: an unsaved document's own places come back with file ''. */
+const toLocationIn = (doc) => (l) => new vscode.Location(l.file ? vscode.Uri.file(l.file) : doc.uri, toRange(l.range));
+const md = (text) => (text ? new vscode.MarkdownString(text) : undefined);
 
-/** Directories that may hold the device descriptions for `doc`, best first. */
-function deviceDirs(doc) {
-  const dirs = [];
-  const extra = cfg().get('devicesPath');
-  if (extra) dirs.push(extra);
-  if (doc.uri.scheme === 'file') dirs.push(...devicesAbove(path.dirname(doc.uri.fsPath)));
-  for (const f of vscode.workspace.workspaceFolders || []) dirs.push(path.join(f.uri.fsPath, 'devices'));
-  // A development build lives in <repo>/target/<profile>/basil, next to <repo>/devices.
-  const exe = cfg().get('compilerPath');
-  if (exe && path.isAbsolute(exe)) dirs.push(...devicesAbove(path.dirname(exe)));
-  return dirs;
+const CK = vscode.CompletionItemKind;
+const COMPLETION_KIND = {
+  text: CK.Text, method: CK.Method, function: CK.Function, field: CK.Field, variable: CK.Variable, class: CK.Class, module: CK.Module,
+  property: CK.Property, value: CK.Value, keyword: CK.Keyword, snippet: CK.Snippet, file: CK.File, enumMember: CK.EnumMember,
+  constant: CK.Constant, struct: CK.Struct, event: CK.Event, type: CK.TypeParameter,
+};
+const SK = vscode.SymbolKind;
+const SYMBOL_KIND = {
+  module: SK.Module, namespace: SK.Namespace, class: SK.Class, method: SK.Method, property: SK.Property, field: SK.Field, function: SK.Function,
+  variable: SK.Variable, constant: SK.Constant, enumMember: SK.EnumMember, struct: SK.Struct, event: SK.Event,
+};
+const FOLD_KIND = { comment: vscode.FoldingRangeKind.Comment, imports: vscode.FoldingRangeKind.Imports, region: vscode.FoldingRangeKind.Region };
+
+/** The settings the shared modules read. */
+function settings(scope) {
+  const c = cfg(scope);
+  return {
+    compilerPath: c.get('compilerPath') || 'basil',
+    compilerArgs: c.get('compilerArgs', []),
+    devicesPath: c.get('devicesPath') || '',
+    diagnostics: c.get('diagnostics'),
+    checkModules: c.get('checkModules', true),
+  };
 }
+
+/** The text of an open document for a path, or undefined. */
+function openText(file) {
+  const d = vscode.workspace.textDocuments.find((x) => x.uri.scheme === 'file' && x.uri.fsPath === file);
+  return d ? d.getText() : undefined;
+}
+
+const folders = () => (vscode.workspace.workspaceFolders || []).filter((f) => f.uri.scheme === 'file').map((f) => f.uri.fsPath);
+
+/** The shared modules' view of a document. */
+function ctxOf(doc) {
+  return { file: doc.uri.scheme === 'file' ? doc.uri.fsPath : '', text: doc.getText(), folders: folders(), settings: settings(doc.uri), openText, fence: LANG };
+}
+function ctxOfFile(file) {
+  const t = openText(file);
+  return { file, text: t !== undefined ? t : ws.textOf(file), folders: folders(), settings: settings(vscode.Uri.file(file)), openText, fence: LANG };
+}
+
+// --- keyword case ------------------------------------------------------------------------------------
 
 /** Register and bit names of the document's `Device`, or undefined when off or not found. */
-function deviceNames(doc, lines) {
-  if (!cfg().get('autoCorrectDeviceNames')) return undefined;
-  const device = deviceOf(lines);
-  if (!device) return undefined;
-  return loadNames(device, deviceDirs(doc)) || undefined;
+function deviceNames(doc) {
+  if (!cfg(doc.uri).get('autoCorrectDeviceNames')) return undefined;
+  return ws.deviceNames(ctxOf(doc));
 }
 
-/** Registers, bits and configuration fields of the document's `Device` (for hover and completion). */
-function deviceInfo(doc) {
-  const device = deviceOf(scan(doc.getText()));
-  return device ? loadInfo(device, deviceDirs(doc)) : null;
+/** Keyword and device-name corrections for a whole document: [{ line, s, e, text }]. */
+function docCaseEdits(doc) {
+  return caseEdits(scan(doc.getText()), deviceNames(doc));
 }
-
-/** Keyword and device-name corrections for a whole document. */
-function docCaseEdits(doc, lines) {
-  lines = lines || scan(doc.getText());
-  return caseEdits(lines, deviceNames(doc, lines));
-}
-
-function allCaseEdits(doc) {
-  return docCaseEdits(doc).map(toEdit);
-}
+const caseRange = (e) => new vscode.Range(e.line, e.s, e.line, e.e);
 
 let applying = false;
 
 /** Corrects the word completed by a just-typed separator. */
 function onTyped(ev) {
-  if (applying || !cfg().get('autoCorrectKeywords')) return;
+  if (applying || !cfg(ev.document.uri).get('autoCorrectKeywords')) return;
   const doc = ev.document;
   if (doc.languageId !== LANG || ev.contentChanges.length === 0) return;
   const editor = vscode.window.activeTextEditor;
   if (!editor || editor.document !== doc) return;
+  // With format on type, Enter is handled by the on-type formatter, which corrects the finished line and indents in one
+  // edit (another edit above the cursor would make VS Code drop the formatter's). The scope names the language so the
+  // extension's own `[picbasic]` default is seen.
+  const formatter = vscode.workspace.getConfiguration('editor', { uri: doc.uri, languageId: doc.languageId }).get('formatOnType');
 
   // Lines that received a typed separator (a single non-word character, or a newline).
   const lines = new Set();
@@ -72,8 +111,8 @@ function onTyped(ev) {
     if (ch.rangeLength > 0 && ch.text === '') continue; // deletion
     if (ch.text.length === 0 || ch.text.length > 12) continue; // paste or auto-indent only: left to the formatter
     if (/^[A-Za-z0-9_$%#]$/.test(ch.text)) continue; // still inside a word
-    const ln = ch.range.start.line;
-    lines.add(ln);
+    if (formatter && ch.text.includes('\n')) continue;
+    lines.add(ch.range.start.line);
   }
   if (lines.size === 0) return;
 
@@ -84,555 +123,297 @@ function onTyped(ev) {
   if (safe.length === 0) return;
   applying = true;
   editor
-    .edit((b) => safe.forEach((e) => b.replace(toRange(e), e.text)), { undoStopBefore: false, undoStopAfter: false })
+    .edit((b) => safe.forEach((e) => b.replace(caseRange(e), e.text)), { undoStopBefore: false, undoStopAfter: false })
     .then(() => (applying = false), () => (applying = false));
 }
 
-// --- formatting --------------------------------------------------------------------------
+// --- formatting ----------------------------------------------------------------------------------------
 
-function formatEdits(doc, options) {
-  const text = doc.getText();
-  const lines = scan(text);
-  const edits = docCaseEdits(doc, lines).map(toEdit);
-  if (cfg().get('formatIndentation')) {
-    const unit = options.insertSpaces ? ' '.repeat(options.tabSize) : '\t';
-    const levels = indentLevels(lines);
-    lines.forEach((line, ln) => {
-      if (line.raw) return;
-      const lead = /^[ \t]*/.exec(line.text)[0];
-      const trimmed = line.text.replace(/[ \t]+$/, '');
-      if (levels[ln] !== null && line.tokens.length > 0) {
-        const want = unit.repeat(levels[ln]);
-        if (lead !== want) edits.push(vscode.TextEdit.replace(new vscode.Range(ln, 0, ln, lead.length), want));
-      }
-      if (trimmed.length !== line.text.length && !line.inComment) {
-        edits.push(vscode.TextEdit.delete(new vscode.Range(ln, trimmed.length, ln, line.text.length)));
-      }
-    });
-  }
-  return edits;
+function formatOptions(doc, options) {
+  return { insertSpaces: options.insertSpaces, tabSize: options.tabSize, indent: cfg(doc.uri).get('formatIndentation'), names: deviceNames(doc) };
 }
 
 const formatter = {
-  provideDocumentFormattingEdits: (doc, options) => formatEdits(doc, options),
-  provideDocumentRangeFormattingEdits: (doc, range, options) => {
-    return formatEdits(doc, options).filter((e) => range.intersection(e.range) !== undefined);
-  },
+  provideDocumentFormattingEdits: (doc, options) => formatEdits(doc.getText(), formatOptions(doc, options)).map(toEdit),
+  provideDocumentRangeFormattingEdits: (doc, range, options) => rangeFormatEdits(doc.getText(), fromRange(range), formatOptions(doc, options)).map(toEdit),
 };
 
-/** After Enter: indent the new line for the block it is in, and re-level the line just finished. */
+/** After Enter: indent the new line for the block it is in, re-level and correct the line just finished. */
 const onTypeFormatter = {
   provideOnTypeFormattingEdits(doc, pos, ch, options) {
-    if (!cfg().get('formatIndentation') || pos.line === 0) return [];
-    const src = doc.getText().split(/\r?\n/);
-    src[pos.line] = 'x'; // a placeholder so the empty line gets a level
-    const lines = scan(src.join('\n'));
-    const levels = indentLevels(lines);
-    const unit = options.insertSpaces ? ' '.repeat(options.tabSize) : '\t';
-    const out = [];
-    for (const ln of [pos.line - 1, pos.line]) {
-      if (levels[ln] === null || lines[ln].raw) continue;
-      const cur = doc.lineAt(ln).text;
-      const lead = /^[ \t]*/.exec(cur)[0];
-      const want = unit.repeat(levels[ln]);
-      if (lead !== want && (ln === pos.line || cur.trim().length > 0)) out.push(vscode.TextEdit.replace(new vscode.Range(ln, 0, ln, lead.length), want));
-    }
-    return out;
+    const c = cfg(doc.uri);
+    const o = { ...formatOptions(doc, options), indent: c.get('formatIndentation'), caseCorrect: c.get('autoCorrectKeywords') };
+    return onTypeEdits(doc.getText(), fromPos(pos), ch, o).map(toEdit);
   },
 };
 
-// --- symbols and libraries ---------------------------------------------------------------
-
-const KIND = {
-  module: vscode.SymbolKind.Module,
-  program: vscode.SymbolKind.Module,
-  sub: vscode.SymbolKind.Method,
-  proc: vscode.SymbolKind.Method,
-  function: vscode.SymbolKind.Function,
-  interrupt: vscode.SymbolKind.Event,
-  event: vscode.SymbolKind.Event,
-  structure: vscode.SymbolKind.Struct,
-  type: vscode.SymbolKind.Class,
-  const: vscode.SymbolKind.Constant,
-  dim: vscode.SymbolKind.Variable,
-  symbol: vscode.SymbolKind.Constant,
-};
-
-const fileCache = new Map(); // path -> { mtime, syms, text }
-function indexFile(file) {
-  try {
-    const st = fs.statSync(file);
-    const hit = fileCache.get(file);
-    if (hit && hit.mtime === st.mtimeMs) return hit;
-    const text = fs.readFileSync(file, 'utf8');
-    const rec = { mtime: st.mtimeMs, syms: parseSymbols(text), text };
-    fileCache.set(file, rec);
-    return rec;
-  } catch {
-    return null;
-  }
-}
-
-/** Library folders: the nearest `lib` above the file, plus a `lib` in each workspace folder. */
-function libDirs(file) {
-  const dirs = [];
-  for (let d = path.dirname(file); ; d = path.dirname(d)) {
-    const c = path.join(d, 'lib');
-    if (fs.existsSync(c) && fs.statSync(c).isDirectory()) {
-      dirs.push(c);
-      break;
-    }
-    if (path.dirname(d) === d) break;
-  }
-  for (const f of vscode.workspace.workspaceFolders || []) {
-    const c = path.join(f.uri.fsPath, 'lib');
-    if (!dirs.includes(c) && fs.existsSync(c)) dirs.push(c);
-  }
-  return dirs;
-}
-
-function libFiles(file) {
-  const out = [];
-  for (const d of libDirs(file)) {
-    try {
-      for (const f of fs.readdirSync(d)) if (/\.bas$/i.test(f)) out.push(path.join(d, f));
-    } catch {
-      /* unreadable folder */
-    }
-  }
-  return out;
-}
-
-/** Files whose public symbols are visible from `doc`: itself, its includes, then every library. */
-function visibleFiles(doc) {
-  const files = [];
-  const libs = libFiles(doc.uri.fsPath);
-  const byName = new Map(libs.map((f) => [path.basename(f, path.extname(f)).toLowerCase(), f]));
-  for (const inc of parseIncludes(doc.getText())) {
-    const f = byName.get(inc.name.toLowerCase()) || path.join(path.dirname(doc.uri.fsPath), inc.name + '.bas');
-    if (fs.existsSync(f)) files.push(f);
-  }
-  return { included: files, all: libs };
-}
-
-function symbolsFor(doc) {
-  const own = parseSymbols(doc.getText()).map((s) => ({ ...s, file: doc.uri.fsPath, own: true }));
-  const { included, all } = visibleFiles(doc);
-  const seen = new Set(included);
-  const ext = [];
-  for (const f of [...included, ...all.filter((x) => !seen.has(x))]) {
-    const rec = indexFile(f);
-    if (!rec) continue;
-    const mod = rec.syms.find((s) => s.kind === 'module');
-    for (const s of rec.syms) {
-      if (s.vis === 'public' && !s.local) ext.push({ ...s, file: f, module: mod && mod.name, included: seen.has(f) });
-    }
-  }
-  return { own, ext };
-}
+// --- language features -----------------------------------------------------------------------------------
 
 const outline = {
   provideDocumentSymbols(doc) {
-    const syms = parseSymbols(doc.getText());
-    const out = [];
-    for (const s of syms) {
-      if (s.local) continue;
-      const range = new vscode.Range(s.line, 0, s.endLine, doc.lineAt(Math.min(s.endLine, doc.lineCount - 1)).text.length);
-      const sel = new vscode.Range(s.line, s.col, s.line, s.col + s.name.length);
-      out.push(new vscode.DocumentSymbol(s.name, s.returns ? `As ${s.returns}` : s.kind, KIND[s.kind], range, sel));
-    }
-    return out;
+    const conv = (s) => {
+      const d = new vscode.DocumentSymbol(s.name, s.detail || '', SYMBOL_KIND[s.kind] || SK.Variable, toRange(s.range), toRange(s.selectionRange));
+      d.children = s.children.map(conv);
+      return d;
+    };
+    return F.documentSymbols(ctxOf(doc)).map(conv);
   },
 };
 
-function wordAt(doc, pos) {
-  const r = doc.getWordRangeAtPosition(pos, /[A-Za-z_][A-Za-z0-9_]*/);
-  return r ? { range: r, word: doc.getText(r) } : null;
-}
+const definition = { provideDefinition: (doc, pos) => F.definition(ctxOf(doc), fromPos(pos)).map(toLocationIn(doc)) };
+const references = { provideReferences: (doc, pos, context) => F.references(ctxOf(doc), fromPos(pos), context.includeDeclaration).map(toLocationIn(doc)) };
 
-function resolve(doc, name, line) {
-  const { own, ext } = symbolsFor(doc);
-  const low = name.toLowerCase();
-  const sameName = (s) => s.name.toLowerCase() === low;
-  // A local declared in the routine that contains `line` wins over a global.
-  const inRoutine = own.filter((s) => ['sub', 'function', 'proc', 'interrupt', 'event'].includes(s.kind) && s.line <= line && line <= s.endLine).pop();
-  if (inRoutine) {
-    const loc = own.find((s) => s.local && sameName(s) && s.line > inRoutine.line && s.line <= inRoutine.endLine);
-    if (loc) return loc;
-  }
-  return own.find((s) => !s.local && sameName(s)) || ext.find((s) => sameName(s) && s.included) || ext.find(sameName) || null;
-}
+const HL = { write: vscode.DocumentHighlightKind.Write, read: vscode.DocumentHighlightKind.Read, text: vscode.DocumentHighlightKind.Text };
+const highlights = { provideDocumentHighlights: (doc, pos) => F.highlights(ctxOf(doc), fromPos(pos)).map((h) => new vscode.DocumentHighlight(toRange(h.range), HL[h.kind])) };
 
-const toLocation = (s) => new vscode.Location(vscode.Uri.file(s.file), new vscode.Position(s.line, s.col));
-
-const definition = {
-  provideDefinition(doc, pos) {
-    const w = wordAt(doc, pos);
-    if (!w) return null;
-    const s = resolve(doc, w.word, pos.line);
-    return s ? toLocation(s) : null;
+const renamer = {
+  prepareRename(doc, pos) {
+    const r = F.prepareRename(ctxOf(doc), fromPos(pos));
+    if (r.error) throw new Error(r.error);
+    return { range: toRange(r.range), placeholder: r.placeholder };
+  },
+  provideRenameEdits(doc, pos, newName) {
+    const r = F.rename(ctxOf(doc), fromPos(pos), newName);
+    if (r.error) throw new Error(r.error);
+    const we = new vscode.WorkspaceEdit();
+    for (const [file, edits] of Object.entries(r.changes)) for (const e of edits) we.replace(file ? vscode.Uri.file(file) : doc.uri, toRange(e.range), e.newText);
+    return we;
   },
 };
-
-const md = (text, lang) => {
-  const m = new vscode.MarkdownString();
-  if (lang) m.appendCodeblock(text, LANG);
-  else m.appendMarkdown(text);
-  return m;
-};
-
-/** The library file whose module is called `name` and is visible from `doc`, with its parse. */
-function moduleNamed(doc, name) {
-  const low = name.toLowerCase();
-  const { included, all } = visibleFiles(doc);
-  for (const f of [...included, ...all]) {
-    const rec = indexFile(f);
-    const mod = rec && rec.syms.find((x) => x.kind === 'module' && x.name.toLowerCase() === low);
-    if (mod) return { file: f, rec, mod };
-  }
-  return null;
-}
-
-function moduleHover(doc, name) {
-  const m = moduleNamed(doc, name);
-  if (!m) return null;
-  const lines = [`**Module ${m.mod.name}**`, docs.moduleDoc(m.rec.text)];
-  const pub = m.rec.syms.filter((x) => x.vis === 'public' && !x.local);
-  if (pub.length) lines.push(pub.map((x) => '- `' + (x.signature || x.name) + '`').join('\n'));
-  lines.push(`*${path.basename(m.file)}*`);
-  return md(lines.filter(Boolean).join('\n\n'));
-}
-
-/** Symbol hover: signature, parameter list, doc comment, where it is defined. */
-function symbolHover(s) {
-  const m = md(s.signature || `${s.kind} ${s.name}`, true);
-  if (['sub', 'function', 'proc', 'interrupt', 'event'].includes(s.kind)) {
-    const ps = docs.parseParams(s.params);
-    const bits = [];
-    if (ps.length) bits.push('**Parameters**\n' + ps.map((p) => '- `' + p.name + (p.type ? ' As ' + p.type : '') + '` — ' + docs.paramMode(p)).join('\n'));
-    if (s.returns) bits.push(`**Returns** \`${s.returns}\``);
-    if (bits.length) m.appendMarkdown(bits.join('\n\n') + '\n\n');
-  }
-  if (s.doc) m.appendMarkdown(s.doc.replace(/\n/g, '  \n'));
-  const where = s.own ? `line ${s.line + 1}` : `${s.module || path.basename(s.file)}, ${path.basename(s.file)}:${s.line + 1}`;
-  m.appendMarkdown(`\n\n*${s.vis === 'public' ? 'public ' : ''}${s.kind}, ${where}*`);
-  return m;
-}
-
-/** The sub/function/proc/interrupt/event of `own` that contains `line`. */
-function routineAt(doc, line) {
-  return parseSymbols(doc.getText()).filter((x) => ['sub', 'function', 'proc', 'interrupt', 'event'].includes(x.kind) && x.line <= line && line <= x.endLine).pop();
-}
 
 const hover = {
   provideHover(doc, pos) {
-    const lineText = doc.lineAt(pos.line).text;
-    const prefix = lineText.slice(0, pos.character);
-    if (/'|\/\//.test(prefix.replace(/"[^"]*"/g, ''))) return null; // inside a comment
-
-    // Include "name" -> the module's description.
-    const inc = /^\s*Include\s+"([^"]*)"/i.exec(lineText);
-    if (inc && pos.character > lineText.indexOf('"') && pos.character <= lineText.indexOf('"') + inc[1].length + 1) {
-      const r = new vscode.Range(pos.line, lineText.indexOf('"') + 1, pos.line, lineText.indexOf('"') + 1 + inc[1].length);
-      const h = moduleHover(doc, inc[1]);
-      return h ? new vscode.Hover(h, r) : new vscode.Hover(md(`No library module \`${inc[1]}\` found in a \`lib\` folder or next to this file.`), r);
-    }
-
-    // Numeric literal: all radixes.
-    const numR = doc.getWordRangeAtPosition(pos, /(0[xX][0-9A-Fa-f_]+|0[bB][01_]+|\$[0-9A-Fa-f]+|%[01]+|\b[0-9][0-9_]*\b)/);
-    if (numR) {
-      const t = doc.getText(numR);
-      const nd = docs.numberDoc(t);
-      if (nd && !/[A-Za-z_]/.test(lineText[numR.start.character - 1] || '')) return new vscode.Hover(md(nd), numR);
-    }
-
-    const w = wordAt(doc, pos);
-    if (!w) return null;
-    const startCh = w.range.start.character;
-    const before = startCh > 0 ? lineText[startCh - 1] : '';
-    const qualM = before === '.' ? /([A-Za-z_][A-Za-z0-9_]*)\.$/.exec(lineText.slice(0, startCh)) : null;
-    const qualifier = qualM && qualM[1];
-    const low = w.word.toLowerCase();
-    const info = deviceInfo(doc);
-    const out = [];
-
-    // Config FIELD = SETTING
-    if (/^\s*Config\b/i.test(lineText) && info) {
-      const eq = lineText.slice(0, startCh).lastIndexOf('=');
-      const comma = lineText.slice(0, startCh).lastIndexOf(',');
-      if (eq > comma) {
-        const fm = /([A-Za-z_][A-Za-z0-9_]*)\s*=\s*$/.exec(lineText.slice(0, startCh));
-        const f = fm && info.config.get(fm[1].toLowerCase());
-        const st = f && f.settings.find((x) => x.name.toLowerCase() === low);
-        if (st) return new vscode.Hover(md(docs.settingDoc(info, f, st)), w.range);
-      } else if (info.config.has(low)) return new vscode.Hover(md(docs.configDoc(info, info.config.get(low))), w.range);
-    }
-
-    // Module.Member and the module name itself.
-    if (qualifier) {
-      const m = moduleNamed(doc, qualifier);
-      const mem = m && m.rec.syms.find((x) => x.vis === 'public' && !x.local && x.name.toLowerCase() === low);
-      if (mem) return new vscode.Hover(symbolHover({ ...mem, file: m.file, module: m.mod.name }), w.range);
-    } else if (!KEYWORDS.has(low) && lineText[w.range.end.character] === '.') {
-      const mh = moduleHover(doc, w.word);
-      if (mh && !resolve(doc, w.word, pos.line)) return new vscode.Hover(mh, w.range);
-    }
-
-    // Keywords and intrinsics.
-    const canon = qualifier ? undefined : KEYWORDS.get(low);
-    if (canon) {
-      const m = md(canon, true);
-      if (DOCS[canon]) m.appendMarkdown(DOCS[canon]);
-      return new vscode.Hover(m, w.range);
-    }
-
-    // The program's own declarations, then library ones.
-    if (!qualifier) {
-      const rt = routineAt(doc, pos.line);
-      const p = rt && docs.parseParams(rt.params).find((x) => x.name.toLowerCase() === low);
-      const s = resolve(doc, w.word, pos.line);
-      if (s && s.local && rt && s.line >= rt.line && s.line <= rt.endLine) return new vscode.Hover(symbolHover({ ...s, kind: 'local ' + s.kind, own: true }), w.range);
-      if (p) return new vscode.Hover(md(docs.paramDoc(rt, p)), w.range);
-      if (s) {
-        const h = symbolHover(s);
-        // `Dim led As PORTB.0`: also describe the register behind the alias.
-        const am = info && s.signature && /\bAs\s+([A-Za-z_][A-Za-z0-9_]*)(?:\.(\d+))?\s*$/i.exec(s.signature);
-        const ar = am && info.regs.get(am[1].toLowerCase());
-        if (ar) h.appendMarkdown(`\n\n---\n\n${am[2] !== undefined ? `Alias for bit ${am[2]} of ` : 'Alias for '}**${ar.name}** at \`${docs.hex(ar.addr, 3)}\`.`);
-        return new vscode.Hover(h, w.range);
-      }
-    }
-
-    // Device registers and bits (`PORTB`, `RB0`, `PORTB.3`).
-    if (info) {
-      const reg = !qualifier && info.regs.get(low);
-      if (reg) out.push(docs.regDoc(info, reg));
-      const bit = info.bits.get(low);
-      if (bit && !reg) out.push(docs.bitDoc(info, qualifier ? bit.filter((b) => info.regs.get(qualifier.toLowerCase()) === info.regs.get(b.reg.toLowerCase())) : bit));
-    }
-    if (out.length && out[0]) return new vscode.Hover(md(out.join('\n\n')), w.range);
-    return null;
+    const h = F.hover(ctxOf(doc), fromPos(pos));
+    return h ? new vscode.Hover(md(h.contents), toRange(h.range)) : null;
   },
 };
 
-const CK = vscode.CompletionItemKind;
-
-function memberItem(s) {
-  const kind = { sub: CK.Method, proc: CK.Method, function: CK.Function, interrupt: CK.Event, event: CK.Event, structure: CK.Struct, type: CK.Class, const: CK.Constant, symbol: CK.Constant, dim: CK.Variable }[s.kind] || CK.Text;
-  const it = new vscode.CompletionItem(s.name, kind);
-  it.detail = s.signature || s.kind;
-  it.documentation = symbolHover(s);
-  return it;
-}
-
-function bitItem(info, f, regName) {
-  const it = new vscode.CompletionItem(f.name, CK.EnumMember);
-  it.detail = `${regName} ${f.width === 1 ? 'bit ' + f.pos : 'bits ' + (f.pos + f.width - 1) + ':' + f.pos}`;
-  return it;
-}
-
 const completion = {
   provideCompletionItems(doc, pos) {
-    const prefix = doc.lineAt(pos.line).text.slice(0, pos.character);
-    if (/'|\/\/|"[^"]*$/.test(prefix)) return []; // comment or string
-    const info = deviceInfo(doc);
-
-    // After `Module.` offer only that module's public members.
-    const qm = /([A-Za-z_][A-Za-z0-9_]*)\.[A-Za-z0-9_]*$/.exec(prefix);
-    if (qm) {
-      const m = moduleNamed(doc, qm[1]);
-      if (m) {
-        return m.rec.syms.filter((x) => x.vis === 'public' && !x.local).map((x) => memberItem({ ...x, file: m.file, module: m.mod.name, included: true }));
-      }
-      const reg = info && info.regs.get(qm[1].toLowerCase());
-      if (reg) return reg.fields.filter((f) => !f.legacy).map((f) => bitItem(info, f, reg.name));
-    }
-
-    // Config FIELD = SETTING: the fields, or the values of the field just before `=`.
-    if (/^\s*Config\b/i.test(prefix) && info) {
-      const fm = /([A-Za-z_][A-Za-z0-9_]*)\s*=\s*[A-Za-z0-9_]*$/.exec(prefix);
-      const f = fm && info.config.get(fm[1].toLowerCase());
-      if (f) {
-        return f.settings.map((x) => {
-          const it = new vscode.CompletionItem(x.name, CK.EnumMember);
-          it.detail = `${f.name} = ${x.value}`;
-          it.documentation = md(docs.settingDoc(info, f, x));
-          return it;
-        });
-      }
-      return [...info.config.values()].map((f) => {
-        const it = new vscode.CompletionItem(f.name, CK.Property);
-        it.detail = `${f.reg}, ${f.settings.length} values`;
-        it.documentation = md(docs.configDoc(info, f));
-        return it;
-      });
-    }
-
-    const items = [];
-    if (info) {
-      for (const r of new Set(info.regs.values())) {
-        const it = new vscode.CompletionItem(r.name, CK.Field);
-        it.detail = `register ${docs.hex(r.addr, 3)}, ${r.width} bits`;
-        it.documentation = md(docs.regDoc(info, r));
-        it.sortText = '3' + r.name;
-        items.push(it);
-      }
-      for (const list of info.bits.values()) {
-        const b = list[0];
-        const it = new vscode.CompletionItem(b.name, CK.EnumMember);
-        it.detail = `${b.reg} ${b.width === 1 ? 'bit ' + b.pos : 'bits ' + (b.pos + b.width - 1) + ':' + b.pos}`;
-        it.documentation = md(docs.bitDoc(info, list));
-        it.sortText = '4' + b.name;
-        items.push(it);
-      }
-    }
-    for (const k of CANONICAL.concat(ALIASES, CONTEXTUAL)) {
-      const it = new vscode.CompletionItem(k, TYPES.has(k) ? CK.TypeParameter : CK.Keyword);
-      it.documentation = DOCS[k] && new vscode.MarkdownString(DOCS[k]);
-      it.sortText = '2' + k;
-      items.push(it);
-    }
-    const { own, ext } = symbolsFor(doc);
-    const seen = new Set();
-    for (const s of [...own.filter((x) => !x.local || (x.line <= pos.line)), ...ext]) {
-      const key = s.kind + s.name.toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
-      const kind = { sub: CK.Method, proc: CK.Method, function: CK.Function, interrupt: CK.Event, event: CK.Event, structure: CK.Struct, type: CK.Class, const: CK.Constant, symbol: CK.Constant, dim: CK.Variable, module: CK.Module }[s.kind] || CK.Text;
-      const it = new vscode.CompletionItem(s.name, kind);
-      it.detail = s.signature || s.kind;
-      it.documentation = symbolHover(s);
-      it.sortText = (s.own ? '0' : '1') + s.name;
-      if (!s.own && !s.included) it.detail += `  (Include "${s.module || path.basename(s.file, '.bas')}")`;
-      items.push(it);
-    }
-    return items;
+    return F.completion(ctxOf(doc), fromPos(pos)).map((i) => {
+      const it = new vscode.CompletionItem(i.label, COMPLETION_KIND[i.kind] || CK.Text);
+      it.detail = i.detail;
+      it.documentation = md(i.documentation);
+      it.sortText = i.sortText;
+      if (i.insertText) it.insertText = i.insertTextFormat === 'snippet' ? new vscode.SnippetString(i.insertText) : i.insertText;
+      return it;
+    });
   },
 };
 
 const signatureHelp = {
   provideSignatureHelp(doc, pos) {
-    const text = doc.lineAt(pos.line).text.slice(0, pos.character);
-    let depth = 0;
-    let commas = 0;
-    let open = -1;
-    for (let i = text.length - 1; i >= 0; i -= 1) {
-      const c = text[i];
-      if (c === ')') depth += 1;
-      else if (c === '(') {
-        if (depth === 0) {
-          open = i;
-          break;
-        }
-        depth -= 1;
-      } else if (c === ',' && depth === 0) commas += 1;
-    }
-    if (open < 0) return null;
-    const m = /([A-Za-z_][A-Za-z0-9_]*)\s*$/.exec(text.slice(0, open));
-    if (!m) return null;
-    const s = resolve(doc, m[1], pos.line);
-    if (!s || !['sub', 'function', 'proc'].includes(s.kind)) return null;
-    const sig = new vscode.SignatureInformation(s.signature, s.doc ? new vscode.MarkdownString(s.doc) : undefined);
-    sig.parameters = (s.params || '').split(',').map((p) => p.trim()).filter(Boolean).map((p) => new vscode.ParameterInformation(p));
+    const s = F.signatureHelp(ctxOf(doc), fromPos(pos));
+    if (!s) return null;
+    const sig = new vscode.SignatureInformation(s.label, md(s.documentation));
+    sig.parameters = s.parameters.map((p) => new vscode.ParameterInformation(p));
     const help = new vscode.SignatureHelp();
     help.signatures = [sig];
     help.activeSignature = 0;
-    help.activeParameter = Math.min(commas, Math.max(0, sig.parameters.length - 1));
+    help.activeParameter = s.activeParameter;
     return help;
   },
 };
 
-// --- compiler: diagnostics, build, tasks --------------------------------------------------
+const folding = {
+  provideFoldingRanges: (doc) => foldingRanges(ws.analyze(doc.getText()).lines).map((r) => new vscode.FoldingRange(r.startLine, r.endLine, FOLD_KIND[r.kind])),
+};
+
+const legend = new vscode.SemanticTokensLegend(S.TOKEN_TYPES, S.TOKEN_MODIFIERS);
+const semantic = {
+  provideDocumentSemanticTokens(doc) {
+    const b = new vscode.SemanticTokensBuilder(legend);
+    for (const t of S.semanticTokens(ctxOf(doc))) b.push(new vscode.Range(t.line, t.character, t.line, t.character + t.length), t.type, t.modifiers);
+    return b.build();
+  },
+};
+
+const inlayChanged = new vscode.EventEmitter();
+const inlay = {
+  onDidChangeInlayHints: inlayChanged.event,
+  provideInlayHints(doc, range) {
+    const c = cfg(doc.uri);
+    const opts = { parameterNames: c.get('inlayHints.parameterNames', 'literals'), codeSize: c.get('inlayHints.codeSize', true) };
+    return inlayHints(ctxOf(doc), fromRange(range), opts).map((h) => {
+      const ih = new vscode.InlayHint(toPos(h.position), h.label, h.kind === 'parameter' ? vscode.InlayHintKind.Parameter : undefined);
+      if (h.tooltip) ih.tooltip = h.tooltip;
+      ih.paddingLeft = !!h.paddingLeft;
+      ih.paddingRight = !!h.paddingRight;
+      return ih;
+    });
+  },
+};
+
+const links = { provideDocumentLinks: (doc) => F.documentLinks(ctxOf(doc)).map((l) => new vscode.DocumentLink(toRange(l.range), vscode.Uri.file(l.file))) };
+
+const workspaceSymbols = {
+  provideWorkspaceSymbols(query) {
+    const ctx = { file: '', text: '', folders: folders(), settings: settings(), openText };
+    return F.workspaceSymbols(ctx, query).map((s) => new vscode.SymbolInformation(s.name, SYMBOL_KIND[s.kind] || SK.Variable, s.container, toLocation(s)));
+  },
+};
+
+/** Quick fixes from the compiler's suggestions, and "Explain" for every basil diagnostic. */
+const codeActions = {
+  provideCodeActions(doc, range, context) {
+    const out = [];
+    for (const d of context.diagnostics) {
+      if (d.source !== 'basil') continue;
+      const code = d.code && typeof d.code === 'object' ? String(d.code.value) : String(d.code || '');
+      for (const fix of quickFixes(doc.getText(), { range: fromRange(d.range), code, message: d.message })) {
+        const a = new vscode.CodeAction(fix.title, vscode.CodeActionKind.QuickFix);
+        a.diagnostics = [d];
+        a.isPreferred = fix.isPreferred;
+        a.edit = new vscode.WorkspaceEdit();
+        for (const e of fix.edits) a.edit.replace(doc.uri, toRange(e.range), e.newText);
+        out.push(a);
+      }
+      if (code) {
+        const a = new vscode.CodeAction(`Explain ${code}`, vscode.CodeActionKind.QuickFix);
+        a.diagnostics = [d];
+        a.command = { command: 'picbasic.explain', title: `Explain ${code}`, arguments: [code] };
+        out.push(a);
+      }
+    }
+    return out;
+  },
+};
+
+// --- diagnostics, explanations, build ------------------------------------------------------------------
 
 const diagnostics = vscode.languages.createDiagnosticCollection('basil');
 const output = vscode.window.createOutputChannel('PIC BASIC');
-const RE_DIAG = /^(.+?):(\d+):(\d+): (error|warning)\[([^\]]+)\]: (.*)$/;
-// Lines under a diagnostic: `  = help: ...`, `  = note: ...`, or a note with its own place.
-// Echoed source lines are indented four spaces, so they never match.
-const RE_HELP = /^ {2}= (help|note): (.*)$/;
-const RE_NOTE = /^(.+?):(\d+):(\d+): note: (.*)$/;
+const explainUri = (code) => vscode.Uri.parse(`${EXPLAIN}:/${code}.txt`);
+
+function toVsDiagnostic(d) {
+  const msg = d.via ? `${d.message}\n(found while checking ${path.basename(d.via)})` : d.message;
+  const r = new vscode.Diagnostic(toRange(d.range), msg, d.severity === 'error' ? vscode.DiagnosticSeverity.Error : vscode.DiagnosticSeverity.Warning);
+  r.code = { value: d.code, target: explainUri(d.code) };
+  r.source = 'basil';
+  if (d.notes.length) r.relatedInformation = d.notes.map((n) => new vscode.DiagnosticRelatedInformation(new vscode.Location(vscode.Uri.file(n.file), new vscode.Position(n.line, n.character)), n.message));
+  return r;
+}
+
+const store = new DiagnosticStore((file, ds) => diagnostics.set(vscode.Uri.file(file), ds.map(toVsDiagnostic)));
+const checker = new Checker({
+  settings: () => settings(),
+  context: ctxOfFile,
+  openFiles: () => vscode.workspace.textDocuments.filter((d) => d.languageId === LANG && d.uri.scheme === 'file').map((d) => d.uri.fsPath),
+  store,
+  tmpTag: 'picbasic',
+  onMissing: (exe) => vscode.window.showWarningMessage(`PIC BASIC: cannot run "${exe}". Set picbasic.compilerPath.`),
+});
+
+const checkable = (doc) => doc.languageId === LANG && doc.uri.scheme === 'file';
+
+/** `basil --explain CODE` as a read-only document. */
+const explainContent = {
+  async provideTextDocumentContent(uri) {
+    const code = path.basename(uri.path).replace(/\.txt$/, '');
+    const text = await explain(cfg().get('compilerPath') || 'basil', code);
+    return text ? `${text}\n` : `basil --explain ${code} gave no explanation (is picbasic.compilerPath right?)\n`;
+  },
+};
+
+async function explainCommand(code) {
+  if (typeof code !== 'string' || !code) {
+    const ed = vscode.window.activeTextEditor;
+    const here = ed && vscode.languages.getDiagnostics(ed.document.uri).find((d) => d.source === 'basil' && d.range.contains(ed.selection.active));
+    const guess = here && (typeof here.code === 'object' ? String(here.code.value) : String(here.code || ''));
+    code = await vscode.window.showInputBox({ title: 'Explain a basil diagnostic code', value: guess || '', placeHolder: 'E-TYPE, W-NARROW, ...' });
+    if (!code) return;
+  }
+  const doc = await vscode.workspace.openTextDocument(explainUri(code.trim().toUpperCase()));
+  await vscode.window.showTextDocument(doc, { viewColumn: vscode.ViewColumn.Beside, preview: true, preserveFocus: false });
+}
+
+async function doctorCommand() {
+  output.show(true);
+  output.appendLine('$ basil --doctor');
+  const r = await runBasil(cfg().get('compilerPath') || 'basil', ['--doctor'], process.cwd(), 120000);
+  if (r.missing) output.appendLine(`cannot run "${cfg().get('compilerPath') || 'basil'}": set picbasic.compilerPath`);
+  else output.appendLine(r.out.trim());
+}
+
+/** Listings that may belong to a program: the build folder's first, then beside the source. */
+function listingPaths(file) {
+  const dir = path.dirname(file);
+  const stem = path.basename(file, path.extname(file));
+  return [path.join(dir, proj.OUTPUT_DIR, `${stem}.lst`), path.join(dir, `${stem}.lst`)];
+}
+
+/** Opens the program's listing beside the source, at the instructions of the current line when a debug build marked them. */
+async function showListing() {
+  const ed = vscode.window.activeTextEditor;
+  if (!ed || ed.document.languageId !== LANG || ed.document.uri.scheme !== 'file') {
+    vscode.window.showWarningMessage('PIC BASIC: open a .bas file first.');
+    return;
+  }
+  const file = ed.document.uri.fsPath;
+  const lst = listingPaths(file).filter((p) => fs.existsSync(p)).sort((x, y) => fs.statSync(y).mtimeMs - fs.statSync(x).mtimeMs)[0];
+  if (!lst) {
+    vscode.window.showWarningMessage('PIC BASIC: no listing yet. Build first (Ctrl+F7 marks each BASIC line in it).');
+    return;
+  }
+  const doc = await vscode.workspace.openTextDocument(lst);
+  const marker = `; ${path.basename(file)}:${ed.selection.active.line + 1}  `;
+  const text = doc.getText();
+  let at = text.indexOf(marker);
+  if (at < 0) at = text.indexOf(marker.trimEnd() + '\n');
+  const shown = await vscode.window.showTextDocument(doc, { viewColumn: vscode.ViewColumn.Beside, preview: true, preserveFocus: true });
+  if (at >= 0) {
+    const p = doc.positionAt(at);
+    shown.selection = new vscode.Selection(p, p);
+    shown.revealRange(new vscode.Range(p, p), vscode.TextEditorRevealType.AtTop);
+  } else if (fs.statSync(lst).mtimeMs < fs.statSync(file).mtimeMs) {
+    vscode.window.setStatusBarMessage('PIC BASIC: the listing is older than the source; rebuild', 4000);
+  } else if (!text.includes(`; ${path.basename(file)}:`)) {
+    vscode.window.setStatusBarMessage('PIC BASIC: build with Ctrl+F7 (-g) to mark each BASIC line in the listing', 4000);
+  }
+}
+
+// --- status bar: target device, clock and the size of the last build -------------------------------------
+
+const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
+let statusTimer;
+status.command = 'picbasic.pickDevice';
+
+function updateStatus() {
+  const ed = vscode.window.activeTextEditor;
+  if (!ed || ed.document.languageId !== LANG) {
+    status.hide();
+    return;
+  }
+  const a = ws.analyze(ed.document.getText());
+  const device = deviceOf(a.lines);
+  if (!device) {
+    status.hide();
+    return;
+  }
+  const clock = (/^\s*Clock\s*=\s*([0-9.]+)/im.exec(ed.document.getText()) || [])[1];
+  let size = '';
+  let tip = '';
+  if (ed.document.uri.scheme === 'file') {
+    const src = fs.existsSync(ed.document.uri.fsPath) ? fs.statSync(ed.document.uri.fsPath).mtimeMs : 0;
+    const l = listingPaths(ed.document.uri.fsPath).map(loadListing).filter((x) => x && x.mtime >= src).sort((x, y) => y.mtime - x.mtime)[0];
+    if (l) {
+      size = ` · ${l.words} words`;
+      tip = `\nLast build: ${l.words} words${l.unit === 2 ? ` (${l.words * 2} bytes)` : ''} of program memory (${path.basename(l.file)})`;
+    }
+  }
+  status.text = `$(circuit-board) ${proj.basilDevice(device)}${clock ? ` · ${clock} MHz` : ''}${size}`;
+  status.tooltip = `PIC BASIC target ${proj.basilDevice(device)}${clock ? `, Clock = ${clock}` : ''}${tip}\nClick to pick another device.`;
+  status.show();
+}
+
+/** After a build: the size in the status bar and the code-size hints come from the new listing. */
+function refreshAfterBuild() {
+  updateStatus();
+  inlayChanged.fire();
+}
 
 function compilerArgs(extra) {
   return [...extra, ...cfg().get('compilerArgs', [])];
-}
-
-/** Runs `basil --check` on `file` (the document itself, or a temporary copy of it) and publishes the results. */
-function runCheck(doc, file, done) {
-  const cwd = path.dirname(doc.uri.fsPath);
-  const exe = cfg().get('compilerPath') || 'basil';
-  cp.execFile(exe, compilerArgs(['--check', file]), { cwd, timeout: 30000 }, (err, stdout, stderr) => {
-    if (done) done();
-    if (err && err.code === 'ENOENT') {
-      diagnostics.delete(doc.uri);
-      if (!runCheck.warned) {
-        runCheck.warned = true;
-        vscode.window.showWarningMessage(`PIC BASIC: cannot run "${exe}". Set picbasic.compilerPath.`);
-      }
-      return;
-    }
-    const byFile = new Map();
-    let last = null;
-    for (const raw of (stdout + '\n' + stderr).split(/\r?\n/)) {
-      const h = last && RE_HELP.exec(raw);
-      if (h) {
-        last.message += `\n${h[1]}: ${h[2]}`;
-        continue;
-      }
-      const n = last && RE_NOTE.exec(raw);
-      if (n) {
-        let nf = path.resolve(cwd, n[1]);
-        if (nf === file) nf = doc.uri.fsPath;
-        const pos = new vscode.Position(Math.max(0, +n[2] - 1), Math.max(0, +n[3] - 1));
-        last.relatedInformation = (last.relatedInformation || []).concat(new vscode.DiagnosticRelatedInformation(new vscode.Location(vscode.Uri.file(nf), pos), n[4]));
-        continue;
-      }
-      const m = RE_DIAG.exec(raw);
-      if (!m) continue;
-      let f = path.resolve(cwd, m[1]);
-      if (f === file) f = doc.uri.fsPath;
-      const ln = Math.max(0, +m[2] - 1);
-      const col = Math.max(0, +m[3] - 1);
-      const lineText = f === doc.uri.fsPath ? (ln < doc.lineCount ? doc.lineAt(ln).text : '') : '';
-      const w = /^[A-Za-z0-9_$%#]+/.exec(lineText.slice(col));
-      const d = new vscode.Diagnostic(new vscode.Range(ln, col, ln, col + (w ? w[0].length : Math.max(1, lineText.length - col))), m[6], m[4] === 'error' ? vscode.DiagnosticSeverity.Error : vscode.DiagnosticSeverity.Warning);
-      d.code = m[5];
-      d.source = 'basil';
-      last = d;
-      if (!byFile.has(f)) byFile.set(f, []);
-      byFile.get(f).push(d);
-    }
-    diagnostics.clear();
-    for (const [f, ds] of byFile) diagnostics.set(vscode.Uri.file(f), ds);
-    if (!byFile.has(doc.uri.fsPath)) diagnostics.set(doc.uri, []);
-  });
-}
-
-const timers = new Map();
-function check(doc, typing) {
-  if (doc.languageId !== LANG || doc.uri.scheme !== 'file') return;
-  const mode = cfg().get('diagnostics');
-  if (mode === 'off') return;
-  // A library module has no Device, so checking it alone reports every register as undeclared.
-  if (parseSymbols(doc.getText()).some((x) => x.kind === 'module')) {
-    diagnostics.delete(doc.uri);
-    return;
-  }
-  if (!typing) return runCheck(doc, doc.uri.fsPath);
-  if (mode !== 'onType') return;
-  clearTimeout(timers.get(doc.uri.fsPath));
-  timers.set(
-    doc.uri.fsPath,
-    setTimeout(() => {
-      // A temporary copy beside the file keeps relative Includes working.
-      const tmp = path.join(path.dirname(doc.uri.fsPath), `.${path.basename(doc.uri.fsPath, '.bas')}.picbasic-tmp.bas`);
-      try {
-        fs.writeFileSync(tmp, doc.getText());
-      } catch {
-        return;
-      }
-      runCheck(doc, tmp, () => fs.rm(tmp, { force: true }, () => {}));
-    }, 700)
-  );
 }
 
 function taskFor(file, mode) {
@@ -655,7 +436,6 @@ function activeBas() {
   return ed.document.save().then(() => ed.document.uri.fsPath);
 }
 
-
 // --- project, programming and debugging -------------------------------------------------------
 
 /** Where the compiler's device descriptions live, for the device catalog. */
@@ -666,8 +446,11 @@ function catalogDirs() {
   for (const f of vscode.workspace.workspaceFolders || []) dirs.push(...devicesAbove(f.uri.fsPath));
   const ed = vscode.window.activeTextEditor;
   if (ed && ed.document.uri.scheme === 'file') dirs.push(...devicesAbove(path.dirname(ed.document.uri.fsPath)));
-  const exe = cfg().get('compilerPath');
-  if (exe && path.isAbsolute(exe)) dirs.push(...devicesAbove(path.dirname(exe)));
+  // The compiler's own folder (a development build) and its built-in descriptions.
+  const exe = ws.compilerExe(cfg().get('compilerPath'));
+  if (exe) dirs.push(...devicesAbove(path.dirname(exe)));
+  const emb = ws.embeddedDirs();
+  if (emb) dirs.push(emb.devices);
   return dirs;
 }
 
@@ -736,6 +519,10 @@ async function newProject() {
 }
 
 async function pickTarget() {
+  if (building) {
+    vscode.window.showWarningMessage('PIC BASIC: a build is running; pick the device when it has finished.');
+    return;
+  }
   const p = activeProject();
   if (!p) return;
   const device = await pickDevice(p.device);
@@ -775,6 +562,10 @@ async function pickTool() {
 }
 
 async function selectTool() {
+  if (building) {
+    vscode.window.showWarningMessage('PIC BASIC: a build is running; select the tool when it has finished.');
+    return;
+  }
   const p = activeProject();
   if (!p) return;
   const t = await pickTool();
@@ -830,6 +621,7 @@ async function runBuild(p, mode) {
     return false;
   }
   output.appendLine(`PIC BASIC: dist/ now holds ${copied.join(', ')}`);
+  refreshAfterBuild();
   return true;
 }
 
@@ -878,33 +670,66 @@ function activate(ctx) {
   const reg = (d) => ctx.subscriptions.push(d);
   reg(diagnostics);
   reg(output);
+  reg(status);
+  reg(inlayChanged);
   reg(vscode.workspace.onDidChangeTextDocument((ev) => {
     onTyped(ev);
-    if (cfg().get('diagnostics') === 'onType') check(ev.document, true);
+    if (checkable(ev.document) && ev.contentChanges.length) checker.request(ev.document.uri.fsPath, true);
+    if (vscode.window.activeTextEditor && ev.document === vscode.window.activeTextEditor.document) {
+      clearTimeout(statusTimer);
+      statusTimer = setTimeout(updateStatus, 400);
+    }
   }));
   reg(vscode.workspace.onWillSaveTextDocument((ev) => {
-    if (ev.document.languageId === LANG && cfg().get('fixKeywordCaseOnSave')) ev.waitUntil(Promise.resolve(allCaseEdits(ev.document)));
+    if (ev.document.languageId === LANG && cfg(ev.document.uri).get('fixKeywordCaseOnSave')) ev.waitUntil(Promise.resolve(docCaseEdits(ev.document).map((e) => vscode.TextEdit.replace(caseRange(e), e.text))));
   }));
-  reg(vscode.workspace.onDidSaveTextDocument((d) => check(d, false)));
-  reg(vscode.workspace.onDidOpenTextDocument((d) => check(d, false)));
-  reg(vscode.workspace.onDidCloseTextDocument((d) => diagnostics.delete(d.uri)));
-  vscode.workspace.textDocuments.forEach((d) => check(d, false));
+  reg(vscode.workspace.onDidSaveTextDocument((d) => {
+    if (checkable(d)) checker.request(d.uri.fsPath, false);
+    updateStatus();
+  }));
+  reg(vscode.workspace.onDidOpenTextDocument((d) => checkable(d) && checker.request(d.uri.fsPath, false)));
+  reg(vscode.workspace.onDidCloseTextDocument((d) => checkable(d) && checker.forget(d.uri.fsPath)));
+  reg(vscode.window.onDidChangeActiveTextEditor(updateStatus));
+  reg(vscode.workspace.onDidChangeConfiguration((e) => {
+    if (e.affectsConfiguration('picbasic')) {
+      inlayChanged.fire();
+      // A document with unsaved edits is checked as typed (a copy of the buffer), so its squiggles keep their places.
+      vscode.workspace.textDocuments.forEach((d) => checkable(d) && checker.request(d.uri.fsPath, d.isDirty));
+    }
+  }));
+  // A new listing (any build, from the commands, a task or a terminal) changes the code-size hints and the status bar.
+  const lst = vscode.workspace.createFileSystemWatcher('**/*.lst');
+  reg(lst);
+  reg(lst.onDidChange(refreshAfterBuild));
+  reg(lst.onDidCreate(refreshAfterBuild));
+  vscode.workspace.textDocuments.forEach((d) => checkable(d) && checker.request(d.uri.fsPath, false));
+  updateStatus();
 
+  reg(vscode.workspace.registerTextDocumentContentProvider(EXPLAIN, explainContent));
   reg(vscode.languages.registerDocumentFormattingEditProvider(sel, formatter));
   reg(vscode.languages.registerDocumentRangeFormattingEditProvider(sel, formatter));
   reg(vscode.languages.registerOnTypeFormattingEditProvider(sel, onTypeFormatter, '\n'));
   reg(vscode.languages.registerDocumentSymbolProvider(sel, outline));
   reg(vscode.languages.registerDefinitionProvider(sel, definition));
+  reg(vscode.languages.registerReferenceProvider(sel, references));
+  reg(vscode.languages.registerDocumentHighlightProvider(sel, highlights));
+  reg(vscode.languages.registerRenameProvider(sel, renamer));
   reg(vscode.languages.registerHoverProvider(sel, hover));
-  reg(vscode.languages.registerCompletionItemProvider(sel, completion, '.'));
+  reg(vscode.languages.registerCompletionItemProvider(sel, completion, '.', '"'));
   reg(vscode.languages.registerSignatureHelpProvider(sel, signatureHelp, '(', ','));
+  reg(vscode.languages.registerFoldingRangeProvider(sel, folding));
+  reg(vscode.languages.registerDocumentSemanticTokensProvider(sel, semantic, legend));
+  reg(vscode.languages.registerInlayHintsProvider(sel, inlay));
+  reg(vscode.languages.registerDocumentLinkProvider(sel, links));
+  reg(vscode.languages.registerWorkspaceSymbolProvider(workspaceSymbols));
+  reg(vscode.languages.registerCodeActionsProvider(sel, codeActions, { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] }));
 
   reg(vscode.commands.registerCommand('picbasic.fixKeywordCase', () => {
     const ed = vscode.window.activeTextEditor;
     if (!ed || ed.document.languageId !== LANG) return;
     const edits = docCaseEdits(ed.document);
     applying = true;
-    ed.edit((b) => edits.forEach((e) => b.replace(toRange(e), e.text))).then(() => {
+    ed.edit((b) => edits.forEach((e) => b.replace(caseRange(e), e.text))).then(() => {
       applying = false;
       vscode.window.setStatusBarMessage(`PIC BASIC: ${edits.length} name(s) corrected`, 3000);
     });
@@ -915,6 +740,9 @@ function activate(ctx) {
       if (file) vscode.tasks.executeTask(taskFor(file, mode));
     }));
   }
+  reg(vscode.commands.registerCommand('picbasic.explain', explainCommand));
+  reg(vscode.commands.registerCommand('picbasic.doctor', doctorCommand));
+  reg(vscode.commands.registerCommand('picbasic.showListing', showListing));
   reg(vscode.commands.registerCommand('picbasic.newProject', newProject));
   reg(vscode.commands.registerCommand('picbasic.pickDevice', pickTarget));
   reg(vscode.commands.registerCommand('picbasic.selectTool', selectTool));
@@ -932,6 +760,8 @@ function activate(ctx) {
   }));
 }
 
-function deactivate() {}
+function deactivate() {
+  checker.cleanup();
+}
 
 module.exports = { activate, deactivate };

@@ -62,5 +62,15 @@
       "start": "^\\s*'\\s*#?region\\b",
       "end": "^\\s*'\\s*#?endregion\\b"
     }
+  },
+  "indentationRules": {
+    "increaseIndentPattern": {
+      "pattern": "^\\s*((((Public|Private|Inline|NoInline|Reentrant|Export)\\s+)*(Sub|Function|Proc|Interrupt|Event|Structure)\\s)|((Else)?If\\b.*\\bThen\\s*(('|//).*)?$)|(Else\\s*(('|//).*)?$)|Select\\b|Case\\b|For\\b|While\\b|Repeat\\s*(('|//).*)?$|Do\\b|(Asm\\s*(('|//).*)?$)|Save\\s*\\()",
+      "flags": "i"
+    },
+    "decreaseIndentPattern": {
+      "pattern": "^\\s*(End\\s+(If|Sub|Function|Select|Structure|Interrupt|Event|Asm|Proc)\\b|EndIf\\b|EndSelect\\b|EndProc\\b|Next\\b|Wend\\b|Loop\\b|Until\\b|Else\\b|ElseIf\\b|Restore\\b)",
+      "flags": "i"
+    }
   }
 }

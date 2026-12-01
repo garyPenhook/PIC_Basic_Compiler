@@ -1,8 +1,8 @@
 {
   "name": "picbasic",
   "displayName": "PIC BASIC (basil)",
-  "description": "Language support for the basil PIC BASIC compiler: highlighting, keyword case correction, formatting, diagnostics, navigation and build tasks.",
-  "version": "0.2.6",
+  "description": "Language support for the basil PIC BASIC compiler: highlighting, diagnostics with quick fixes, hover, completion, navigation, rename, code size per line, formatting, build, programming and debugging.",
+  "version": "0.3.0",
   "publisher": "garypenhook",
   "license": "UNLICENSED",
   "engines": {
@@ -67,6 +67,21 @@
       {
         "command": "picbasic.report",
         "title": "Show Resource Report",
+        "category": "PIC BASIC"
+      },
+      {
+        "command": "picbasic.showListing",
+        "title": "Show Listing for Current Line",
+        "category": "PIC BASIC"
+      },
+      {
+        "command": "picbasic.explain",
+        "title": "Explain Diagnostic Code",
+        "category": "PIC BASIC"
+      },
+      {
+        "command": "picbasic.doctor",
+        "title": "Check Toolchain (basil --doctor)",
         "category": "PIC BASIC"
       },
       {
@@ -194,8 +209,38 @@
             "onType"
           ],
           "default": "onSave",
-          "description": "When to run `basil --check` for error and warning squiggles. onType checks a temporary copy shortly after typing stops."
+          "description": "When to run `basil --check` for error and warning squiggles. onType checks a temporary copy shortly after typing stops. A library module is checked through a program that includes it (see picbasic.checkModules)."
+        },
+        "picbasic.checkModules": {
+          "type": "boolean",
+          "default": true,
+          "description": "Check a library module (a file with no Device) by checking a program that includes it: an open one, one beside the module, or one above a `lib` folder. Only the module's own problems are shown on it."
+        },
+        "picbasic.inlayHints.parameterNames": {
+          "type": "string",
+          "enum": [
+            "off",
+            "literals",
+            "all"
+          ],
+          "default": "literals",
+          "enumDescriptions": [
+            "No parameter names.",
+            "Before arguments that are literals (numbers, strings, True/False).",
+            "Before every argument whose text does not already say the name."
+          ],
+          "description": "Show parameter names before the arguments of calls to your own and library routines."
+        },
+        "picbasic.inlayHints.codeSize": {
+          "type": "boolean",
+          "default": true,
+          "description": "After a debug build (Ctrl+F7, `basil -g`), show at the end of each line how many program words it became, and on a routine's first line its total. Read from the newest listing (`output/<name>.lst`), only while the file is saved and not newer than the listing."
         }
+      }
+    },
+    "configurationDefaults": {
+      "[picbasic]": {
+        "editor.formatOnType": true
       }
     },
     "problemMatchers": [
@@ -256,7 +301,7 @@
     ]
   },
   "scripts": {
-    "test": "node test/test.js",
+    "test": "node test/test.js && node test/core.js && node test/lsp.js",
     "package": "npx --yes @vscode/vsce package"
   }
 }

@@ -438,18 +438,37 @@ Start debugging with F5 (configuration `PIC BASIC: Debug`; F9 breakpoint, F10 / 
 Run Build Debug first, or the debugger will not find `dist/<name>.elf`. The extension's settings are
 listed in `vscode-extension/README.md`.
 
-### Editing in Zed
+### Editing in VS Code and Zed
+
+Both extensions read a program the way the compiler does, from one shared set of modules
+(`vscode-extension/src`; Zed reaches them through the language server `zed-extension/lsp/basil-lsp.js`):
+
+| Feature | What it does |
+|---|---|
+| Diagnostics | `basil --check` on open and save, or while typing; the `help:` lines and notes stay with the message. A library `Module` (no `Device`) is checked through a program that includes it, when it is opened and saved. |
+| Quick fixes (Ctrl+.) | The compiler's own suggestions applied: a "did you mean" name, a missing `Include` (placed after the header lines), a wrong closing word (`End For` to `Next`) or the missing one, `Clock` in Hz to MHz, `INTCONbits.GIE` to `INTCON.GIE`, `<> 0` on a number used as a condition, an explicit conversion on a narrowing assignment. `basil --explain` for any code: a quick fix and a link in VS Code, the hover of the problem in Zed. |
+| Hover and completion | Reserved words, routines (yours and the library's), parameters, locals, structure fields, labels, registers and bits of the `Device`, `Config` fields and values, `Include "name"`, numbers in every radix. Completion knows the scope (the current routine's parameters and locals), the fields after `variable.`, the members after `Module.`, the bits after a register, the modules after `Include "`, the parts after `Device =`. |
+| Navigation | Go to definition, find references, highlights, rename (across the workspace, by the language's scope rules), outline, workspace symbols, signature help (also for `DelayMs(n)` and the other built-ins), folding. |
+| Semantic colours | Registers and bits, constants, parameters, routines, structures, modules and labels each in their own colour (Zed: `"semantic_tokens": "combined"`). |
+| Inlay hints | Parameter names before literal arguments, and after a debug build (`basil -g`, the same `.hex`) the program words each line became, read from the listing, with a routine's total on its first line (Zed: `"inlay_hints": { "enabled": true }`). |
+| Formatting | Keyword and register-name case as you type and on demand, block indentation on Enter, trailing whitespace. |
+
+VS Code adds *Show Listing for Current Line*, *Explain Diagnostic Code*, *Check Toolchain* (`basil --doctor`) and the
+target device, clock and last build size in the status bar; its settings are in `vscode-extension/README.md`. Zed's
+settings and tasks are in `zed-extension/README.md`.
+
+### Installing the Zed extension
 
 The Zed extension (`zed-extension/`) gives the editor side of the same workflow. It does not program
 or debug a chip (use the VS Code extension or `basil -g` with Microchip's tools for that).
 
 | Piece | What it gives |
 |---|---|
-| Highlighting, outline, brackets, comments | A tree-sitter grammar for basil source (`grammar/`), case-insensitive keywords, with the keyword lists of the VS Code extension. |
-| Language server `basil-lsp` | `basil --check` diagnostics (on change) with the file, line and column of each error; keyword and symbol completion (also after `.`); keyword hover; the document outline (`lsp/basil-lsp.js`, Node, no dependencies). It reads the standard library only. |
-| Tasks | `basil: build`, `check (front end only)`, `debug build (-g)`, `resource report`, `build + open assembly`, `clean outputs`, `version` (Run Task: `task: spawn`). |
-| Snippets | Common program shapes, installed as `snippets/basil.json`. |
-| Project settings | `.zed/settings.json` pins `.bas` to Basil (another extension claims the same suffix) and turns off its language server. |
+| Highlighting, outline, brackets, comments | A tree-sitter grammar for basil source (`grammar/`), case-insensitive keywords, with the keyword lists of the VS Code extension; auto-indent after a block opener; a run button on the `Program` line for the build tasks. |
+| Language server `basil-lsp` | The features above (`lsp/basil-lsp.js`, Node, no dependencies). |
+| Tasks | `basil: build`, `check (front end only)`, `debug build (-g)`, `dual build`, `resource report`, `build + open listing`, `build + open assembly`, `explain selected code`, `doctor`, `clean outputs`, `version` (Run Task: `task: spawn`). |
+| Snippets | Common program shapes, part of the extension (`snippets/basil.json`). |
+| Project settings | `config/project-settings.json`, copied to `.zed/settings.json`, pins `.bas` to Basil (another extension claims the same suffix), turns off that extension's language server and turns on semantic colours. |
 
 Install (needs Node, `rsync` and `basil` on the PATH):
 
@@ -459,8 +478,8 @@ zed-extension/scripts/zed-install.sh # run from the repository root; safe to re-
 ```
 
 The script generates the parser, publishes `grammar/` as a local git repository and pins
-`extension.toml` to it, links `basil-lsp` into `~/.local/bin`, and merges the tasks and snippets into
-`~/.config/zed`. Then, in Zed, run `zed: install dev extension` and choose the `zed-extension` folder.
+`extension.toml` to it, links `basil-lsp` into `~/.local/bin`, and merges the tasks into
+`~/.config/zed/tasks.json`. Then, in Zed, run `zed: install dev extension` and choose the `zed-extension` folder.
 The extension is not published to the Zed extension store.
 
 The keys are not installed by the script. To get the same keys as the VS Code extension, add
@@ -11744,7 +11763,7 @@ A misspelt variable, constant, routine, type, register, register bit, structure 
 `Config` setting or value, `#option`, `Include` module or `GoTo` label gets the closest names as
 a "did you mean". A name the program declares is preferred to a register just as close. In VS Code
 and Zed the `help:` text is part of the squiggle's message and a located note is a related
-location that can be clicked.
+location that can be clicked; most suggestions are also quick fixes (Ctrl+.), see *Editing in VS Code and Zed*.
 
 `basil --explain CODE` prints what any code means (its row of Appendix C) and, for the codes met most often, a
 longer explanation with a short program that raises it next to the corrected one (`basil --explain E-SIGN`). After the error

@@ -161,7 +161,7 @@ assert.strictEqual(syms[1].returns, 'Byte');
 assert.strictEqual(syms[1].doc, 'Adds two.');
 assert.strictEqual(syms[1].endLine, 5);
 assert.strictEqual(syms[6].returns, 'Word');
-assert.deepStrictEqual(parseIncludes('Include "Serial"\n'), [{ name: 'Serial', line: 0 }]);
+assert.deepStrictEqual(parseIncludes('Include "Serial"\n'), [{ name: 'Serial', line: 0, col: 9 }]);
 
 // All library files scan and parse without throwing.
 for (const f of fs.readdirSync(path.join(root, 'lib')).filter((x) => x.endsWith('.bas'))) {
@@ -187,8 +187,9 @@ for (const f of fs.readdirSync(path.join(root, 'lib')).filter((x) => x.endsWith(
   assert.ok(hd.numberDoc('$FF').includes('0b11111111'));
   assert.ok(hd.numberDoc('300').includes('2 bytes'));
   assert.strictEqual(hd.numberDoc('18F27Q10'), null);
-  assert.deepStrictEqual(hd.parseParams('ByVal a As Byte, ByRefConst s As String(80), n'), [
-    { name: 'a', mode: 'ByVal', type: 'Byte' }, { name: 's', mode: 'ByRefConst', type: 'String(80)' }, { name: 'n', mode: '', type: '' }]);
+  assert.deepStrictEqual(hd.parseParams('ByVal a As Byte, ByRefConst s As String(80), n, ByRef buf() As Word, ByVal k As Byte = 5').map(hd.paramText), [
+    'ByVal a As Byte', 'ByRefConst s As String(80)', 'n', 'ByRef buf() As Word', 'ByVal k As Byte = 5']);
+  assert.deepStrictEqual(hd.parseParams('ByRef buf() As Word')[0], { name: 'buf', mode: 'ByRef', type: 'Word', array: true, def: '' });
   assert.ok(hd.moduleDoc(fs.readFileSync(path.join(root, 'lib', 'serial.bas'), 'utf8')).includes('EUSART1'));
 }
 console.log('ok');
