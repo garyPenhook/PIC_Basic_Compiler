@@ -128,8 +128,16 @@ pub(crate) struct G<'p> {
     pub save_stack: Vec<(usize, Vec<(Mem, Mem)>)>,
     /// `reach[f]`: the routines `f` can reach through one or more calls (from the previous round's call graph).
     pub reach: Vec<BTreeSet<FuncId>>,
-    /// The most bytes any recursive call site pushed on the software stack.
+    /// The most frame bytes the routines had pushed on the software stack at once (nested recursive calls in one
+    /// routine's arguments add up).
     pub soft_max: u32,
+    /// Frame bytes the routine being generated has pushed and not yet popped, and the most at any time.
+    pub soft_cur: u32,
+    pub soft_peak: u32,
+    /// In a recursive routine: the label of its shared exit (see `swret_entry`).
+    pub swret_end: Option<String>,
+    /// Whether any routine keeps its return address on the software stack.
+    pub swret_used: bool,
     /// String literals held in program memory, in first-use order (label `__STR<n>`).
     pub lits: Vec<Vec<u8>>,
 }
@@ -192,6 +200,10 @@ impl<'p> G<'p> {
             prev_calls,
             save_stack: Vec::new(),
             soft_max: 0,
+            soft_cur: 0,
+            soft_peak: 0,
+            swret_end: None,
+            swret_used: false,
             lits: Vec::new(),
         }
     }
@@ -252,7 +264,18 @@ fn run_pass<'p>(p: &'p Program, tgt: &'p Target, layout: Option<&'p Layout>, isr
         g.items.push(Item::Comment(format!("Sub/Function {}", func.name)));
         let start = g.items.len();
         g.label(&func.asm);
+        g.soft_cur = 0;
+        g.soft_peak = 0;
+        let swret = g.reach[f].contains(&f);
+        if swret && let Some(e) = crate::codegen::asm_return_in_recursive(p, f) {
+            g.span = func.span;
+            g.err(e);
+        }
+        let check = if swret { Some(g.swret_entry()) } else { None };
         g.block(&func.body);
+        if let Some(at) = check {
+            g.swret_exit(at);
+        }
         g.ranges.push((f, start, g.items.len()));
     }
     let mut emitted: BTreeSet<String> = BTreeSet::new();
@@ -457,6 +480,7 @@ fn generate_placed(p: &Program, tgt: &Target, affinity: bool, pow2_div: bool) ->
     let pow2_div_used = g1.pow2_div_used;
     let mut calls = g1.calls.clone();
     let mut soft = g1.soft_max;
+    let mut swret = g1.swret_used;
     let mut uses = g1.uses.clone();
     let mut scratch = g1.scratch_max;
     let mut temps = g1.temp_max.clone();
@@ -486,24 +510,37 @@ fn generate_placed(p: &Program, tgt: &Target, affinity: bool, pow2_div: bool) ->
             let name = if k < p.n_saves { format!("__SAV{k}") } else { format!("__ISV{}", k - p.n_saves) };
             objs.push(Obj { name, bytes: n, weight: 0, force_access: false, zero: false, owner: None });
         }
-        // The software stack for the frames of recursive calls, and its pointer (common RAM).
-        objs.push(Obj { name: "__SWSTK".into(), bytes: soft * 16, weight: 0, force_access: false, zero: false, owner: None });
-        objs.push(Obj { name: "__SSP".into(), bytes: if soft > 0 { 2 } else { 0 }, weight: u64::MAX, force_access: true, zero: false, owner: None });
+        // The software stack for the frames and return addresses of recursive routines (two bytes of return address and
+        // at most `soft` bytes of frames a level), and its pointer (common RAM). Unsized, it takes the largest run of
+        // banked RAM left free (`layout::grow_soft_stack`).
+        let sw_bytes = match (swret, tgt.soft_stack) {
+            (false, _) => 0,
+            (true, Some(n)) => n,
+            (true, None) => soft + 2,
+        };
+        objs.push(Obj { name: "__SWSTK".into(), bytes: sw_bytes, weight: 0, force_access: false, zero: false, owner: None });
+        objs.push(Obj { name: "__SSP".into(), bytes: if swret { 2 } else { 0 }, weight: u64::MAX, force_access: true, zero: false, owner: None });
         let planned = if affinity { layout::plan_affinity(&objs, mem, &indep, &items1) } else { plan_layout16(&objs, mem, &indep) };
         let layout = match planned {
-            Ok(l) => l,
+            Ok(mut l) => {
+                if swret && tgt.soft_stack.is_none() {
+                    layout::grow_soft_stack(&mut l, &mut objs, mem);
+                }
+                l
+            }
             Err(e) => {
                 errors.push((Span::default(), e));
                 Layout { addr: vec![None; objs.len()], size: vec![0; objs.len()] }
             }
         };
         let (g2, items) = run_pass(p, tgt, Some(&layout), scratch, calls.clone(), pow2_div);
-        let grew = (0..4).any(|r| g2.scratch_max[r] > scratch[r]) || (0..temps.len()).any(|f| g2.temp_max[f] > temps[f]) || (0..nvars).any(|i| g2.uses[i] > 0 && uses[i] == 0) || (0..save_bytes.len()).any(|k| g2.save_max[k] > save_bytes[k]) || g2.soft_max > soft;
+        let grew = (0..4).any(|r| g2.scratch_max[r] > scratch[r]) || (0..temps.len()).any(|f| g2.temp_max[f] > temps[f]) || (0..nvars).any(|i| g2.uses[i] > 0 && uses[i] == 0) || (0..save_bytes.len()).any(|k| g2.save_max[k] > save_bytes[k]) || g2.soft_max > soft || (g2.swret_used && !swret);
         let calls_changed = g2.calls != calls;
         if calls_changed {
             calls = g2.calls.clone();
         }
         soft = soft.max(g2.soft_max);
+        swret |= g2.swret_used;
         if grew || calls_changed {
             for k in 0..save_bytes.len() {
                 save_bytes[k] = save_bytes[k].max(g2.save_max[k]);
@@ -522,7 +559,12 @@ fn generate_placed(p: &Program, tgt: &Target, affinity: bool, pow2_div: bool) ->
         errors.extend(g2.errors.iter().cloned());
         let levels = stack_depth(&g2, &items);
         let helpers: Vec<String> = g2.helpers.iter().cloned().collect();
-        let mut ranges = crate::codegen::inlinable_ranges(p, &isr_mask, &g2.ranges);
+        // A recursive routine's entry and exit work on its own return address, so it stays a routine.
+        let mut keep_mask = isr_mask.clone();
+        for f in 0..nf {
+            keep_mask[f] |= g2.reach[f].contains(&f);
+        }
+        let mut ranges = crate::codegen::inlinable_ranges(p, &keep_mask, &g2.ranges);
         ranges.extend(g2.hranges.iter().cloned());
         result = Some((objs, layout, items, helpers, levels, ranges));
         break;

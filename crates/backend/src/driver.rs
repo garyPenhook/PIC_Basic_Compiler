@@ -18,6 +18,18 @@ fn ipen_of(dev: &Device) -> Option<(String, u8)> {
     field("RCON").map(|b| ("RCON".to_string(), b))
 }
 
+/// The stack-overflow flag by the pack's name for it, when software can set it: PCON0 bit 7 on the Q10 (`R/W/HS`,
+/// DS40002043F p.93). The K22's STKFUL (legacy name STKOVF) can only be cleared (DS40001412H Register 5-1, p.67;
+/// access `c` in the pack), so a software-stack overflow there only resets.
+fn stkovf_of(dev: &Device) -> Option<(String, u8)> {
+    dev.sfr.iter().find_map(|s| {
+        let f = s.fields.iter().chain(s.legacy.iter()).find(|f| f.name == "STKOVF" && f.width == 1)?;
+        let i = usize::from(s.width).checked_sub(1 + usize::from(f.pos))?;
+        let settable = s.access.chars().nth(i).is_some_and(|c| c == 'n' || c == 'w');
+        settable.then(|| (s.name.clone(), f.pos))
+    })
+}
+
 pub fn target_of(dev: &Device) -> Target {
     let mut ram: Vec<(u32, u32)> = Vec::new();
     for g in dev.memory.data.gpr.iter().filter(|g| !g.system) {
@@ -56,6 +68,8 @@ pub fn target_of(dev: &Device) -> Target {
         prog_bytes: if dev.device.family == "pic16e" { 0 } else { dev.memory.program.size },
         data_top,
         hw_stack: if dev.memory.hw_stack > 0 { dev.memory.hw_stack } else { crate::codegen::HW_STACK_LEVELS },
+        soft_stack: None,
+        stkovf: stkovf_of(dev),
         opt: true,
         keep_vars: false,
         debug_files: Vec::new(),
@@ -393,6 +407,15 @@ mod tests {
 
     fn device(name: &str) -> Device {
         Device::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../devices").join(format!("{name}.toml"))).unwrap()
+    }
+
+    /// The software-stack overflow sets STKOVF where software may set it (PCON0 on the Q10 and Q41), not the K22's
+    /// clear-only STKFUL.
+    #[test]
+    fn stack_overflow_flag_only_when_settable() {
+        assert_eq!(target_of(&device("18F27Q10")).stkovf, Some(("PCON0".to_string(), 7)));
+        assert_eq!(target_of(&device("18F16Q41")).stkovf.map(|f| f.1), Some(7));
+        assert_eq!(target_of(&device("18F26K22")).stkovf, None);
     }
     fn generated(ranges: &[(Option<u32>, u32)]) -> Generated {
         Generated {

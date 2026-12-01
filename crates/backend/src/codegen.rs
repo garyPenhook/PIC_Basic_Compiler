@@ -42,6 +42,12 @@ pub struct Target {
     pub data_top: u32,
     /// Levels of the hardware return stack.
     pub hw_stack: u32,
+    /// Bytes of the software stack that holds the frames and return addresses of recursive routines; `None` gives
+    /// room for `SOFT_LEVELS` levels of the deepest frame.
+    pub soft_stack: Option<u32>,
+    /// The stack-overflow flag (register and bit, from the device's own bit names) a software-stack overflow sets
+    /// before its `RESET`, as a hardware-stack overflow would; `None` when the part names none.
+    pub stkovf: Option<(String, u8)>,
     /// Optimise (`-O0` turns it off, giving the reference build for differential tests).
     pub opt: bool,
     /// Keep stores to variables nothing reads (`--keep-vars`).
@@ -884,8 +890,17 @@ struct Gen<'p> {
     /// `reach[f]`: the routines `f` can reach through one or more calls. A call from `f` to a
     /// routine that can reach `f` again is recursive.
     reach: Vec<BTreeSet<FuncId>>,
-    /// The most bytes any recursive call site pushed on the software stack.
+    /// The most frame bytes the routines had pushed on the software stack at once (nested recursive calls in
+    /// one routine's arguments add up).
     soft_max: u32,
+    /// Frame bytes the routine being generated has pushed and not yet popped, and the most at any time.
+    soft_cur: u32,
+    soft_peak: u32,
+    /// In a recursive routine: the label of its shared exit, which puts the return address back on the hardware
+    /// stack before `RETURN` (see `swret_entry`).
+    swret_end: Option<String>,
+    /// Whether any routine keeps its return address on the software stack.
+    swret_used: bool,
     /// What each routine (with everything it calls) may write and read; `None` when unknown.
     fx: Vec<Option<crate::ir::Effects>>,
     /// The variables an interrupt handler may write or read (`None`: unknown, so any).
@@ -1202,6 +1217,10 @@ impl<'p> Gen<'p> {
             warg: Self::warg_set(p, tgt),
             reach: Self::reach_sets(p),
             soft_max: 0,
+            soft_cur: 0,
+            soft_peak: 0,
+            swret_end: None,
+            swret_used: false,
             fx,
             isr_vars,
         }
@@ -5017,6 +5036,21 @@ impl<'p> Gen<'p> {
     }
 
     fn add_const(&mut self, p: &Place, delta: u32) {
+        // `place_mem` has no index, so a place reached through an index or pointer is read, added to and stored
+        // like an `Assign` (the PIC16 and dsPIC33 generators do the same).
+        if p.indirect() || p.dbit.is_some() {
+            if p.is_bit() {
+                // Storing a bit also goes through `place_mem`; the front ends refuse this form.
+                debug_assert!(false, "internal: St::Add on an indexed bit place: {p:?}");
+                self.err("internal: an add to a bit reached through an index or pointer");
+                return;
+            }
+            let (w, sg) = (p.width(), p.signed());
+            let cur = Ex::new(ExK::Load(p.clone()), w, sg);
+            let sum = Ex::new(ExK::Bin(BinKind::Add, Box::new(cur), Box::new(Ex::konst(delta & mask(w), w, sg))), w, sg);
+            self.store(p, &sum);
+            return;
+        }
         let dst = self.place_mem(p, true);
         self.add_const_mem(&dst, p.bytes(), delta);
     }
@@ -5053,7 +5087,10 @@ impl<'p> Gen<'p> {
         let frame = if self.recursive_call(f) { self.frame_bytes() } else { Vec::new() };
         let rec = self.recursive_call(f);
         if rec {
-            self.soft_max = self.soft_max.max(frame.len() as u32);
+            // A call in an argument pushes the frame again before the first push is popped.
+            self.soft_cur += frame.len() as u32;
+            self.soft_peak = self.soft_peak.max(self.soft_cur);
+            self.soft_max = self.soft_max.max(self.soft_cur);
             for m in &frame {
                 self.ins(format!("movff {}, PREINC2", m.sym));
             }
@@ -5147,6 +5184,7 @@ impl<'p> Gen<'p> {
             for m in frame.iter().rev() {
                 self.ins(format!("movff POSTDEC2, {}", m.sym));
             }
+            self.soft_cur -= frame.len() as u32;
             self.bsr = None;
         }
     }
@@ -5178,6 +5216,16 @@ impl<'p> Gen<'p> {
             St::Assign(p, e) => self.store(p, e),
             St::Add(p, d) => self.add_const(p, *d),
             St::StrSet { dst, cap, parts, keep } => self.str_set(dst, *cap, parts, *keep),
+            St::SetBit(p, _) | St::ToggleBit(p) | St::Clear(p) if p.indirect() || p.dbit.is_some() => {
+                if matches!(s.st, St::Clear(_)) && p.bit.is_none() {
+                    // Every byte of the element, whatever its type (`clear_mem` points FSR0 at it).
+                    self.clear_mem(p, p.bytes());
+                } else {
+                    // `place_mem` has no index: the bit would land in the wrong byte. The front ends lower these to an `Assign`.
+                    debug_assert!(false, "internal: a bit statement on an indexed, pointer or run-time-bit place: {p:?}");
+                    self.err("internal: a bit set, toggle or clear on a place reached through an index or pointer");
+                }
+            }
             St::SetBit(p, v) => {
                 let m = self.place_mem(p, true);
                 self.fbit(if *v { "bsf" } else { "bcf" }, &m, p.bit.unwrap());
@@ -5302,7 +5350,7 @@ impl<'p> Gen<'p> {
             }
             St::Return => {
                 self.unwind_saves(0);
-                match self.isr_end.clone() {
+                match self.isr_end.clone().or_else(|| self.swret_end.clone()) {
                     Some(end) => self.br(Cc::Always, &end),
                     None => self.ins("return"),
                 }
@@ -5382,6 +5430,132 @@ impl<'p> Gen<'p> {
             }
         }
         self.items.push(Item::Keep(false));
+    }
+
+    // ---- recursion: return addresses on the software stack ---------------------------------------
+
+    /// Whether interrupts can be running, so that the return-stack accesses below need GIE clear.
+    /// A handler, a build linked with C (whose code may have its own), or raw assembly anywhere (which may enable
+    /// interrupts behind the compiler's back).
+    fn swret_masks(&self) -> bool {
+        !self.p.isrs.is_empty() || self.p.c_link() || !self.p.cfiles.is_empty() || !self.p.ext_funcs.is_empty() || has_any_asm(self.p)
+    }
+
+    /// Clears GIE (GIEH with priorities: INTCON bit 7 gates every interrupt, `int_control`) and leaves its old value in
+    /// C, which the caller has cleared. Nothing between here and `gie_back` may change C.
+    fn gie_off(&mut self) {
+        let m = self.intcon();
+        self.fbit("btfsc", &m, 7);
+        self.ins("bsf STATUS, 0, c");
+        if self.tgt.hw_context {
+            self.fbit("bcf", &m, 7);
+        } else {
+            // An interrupt taken as the bit clears returns with it set again on the Q10 (see `int_control`).
+            let l = self.fresh();
+            self.label(&l);
+            self.fbit("bcf", &m, 7);
+            self.fbit("btfsc", &m, 7);
+            self.br(Cc::Always, &l);
+        }
+    }
+
+    fn gie_back(&mut self) {
+        let m = self.intcon();
+        self.ins("btfsc STATUS, 0, c");
+        self.fbit("bsf", &m, 7);
+    }
+
+    /// Entry of a recursive routine. Its return address moves from the hardware stack to the software stack (FSR2),
+    /// so the depth of a recursion is bounded by the software stack and not by the hardware stack's 31 levels:
+    /// TOSU:TOSH:TOSL are readable and POP drops the top entry [DS40002043F 11.1.2.1 and 11.1.2.4, p.110-112]. The data
+    /// sheet requires GIE clear while the stack is accessed (p.110). Every routine then holds at most one hardware
+    /// level of its own, so `stack_depth`, which counts a cycle of calls once, is exact again.
+    ///
+    /// First the software stack is checked for room for this level: three bytes of return address and the most frame
+    /// bytes the routine pushes before its next call (worked out with its body, so `swret_exit` fills the limit in).
+    /// A routine that pushes frames is itself recursive, so every push is covered by a check. On overflow the routine
+    /// sets the part's stack-overflow flag and executes RESET, which is what a hardware-stack overflow does with STVREN
+    /// set (p.111); RESET leaves the flag as it was (PCON0, p.93), so the program can tell after the restart.
+    /// Returns the positions of the two `movlw` of the limit.
+    fn swret_entry(&mut self) -> (usize, usize) {
+        self.swret_used = true;
+        let end = self.fresh();
+        self.swret_end = Some(end);
+        let (lo, hi) = (self.sfr_mem("FSR2L"), self.sfr_mem("FSR2H"));
+        self.items.push(Item::Keep(true));
+        // C = 1 (no borrow) when FSR2 >= the limit.
+        let at_lo = self.items.len();
+        self.ins("movlw 0");
+        self.fop("subwf", &lo, "w");
+        let at_hi = self.items.len();
+        self.ins("movlw 0");
+        self.fop("subwfb", &hi, "w");
+        let ovf = format!("{}__ovf", self.cur_asm);
+        self.br(Cc::C, &ovf);
+        // C is clear here.
+        let mask = self.swret_masks();
+        if mask {
+            self.gie_off();
+        }
+        // MOVFF may read the TOS registers (it may not write them, p.657).
+        for r in ["TOSL", "TOSH", "TOSU"] {
+            self.ins(format!("movff {r}, PREINC2"));
+        }
+        self.ins("pop");
+        if mask {
+            self.gie_back();
+        }
+        self.items.push(Item::Keep(false));
+        (at_lo, at_hi)
+    }
+
+    /// The shared exit of a recursive routine (each `Return` jumps here): PUSH makes a new top entry, the return address
+    /// goes into it from the software stack, then RETURN. W is free: results come back in memory. Then the overflow trap.
+    fn swret_exit(&mut self, at: (usize, usize)) {
+        let end = self.swret_end.take().expect("swret_entry set the exit label");
+        self.label(&end);
+        self.items.push(Item::Keep(true));
+        let mask = self.swret_masks();
+        if mask {
+            self.ins("bcf STATUS, 0, c");
+            self.gie_off();
+        }
+        self.ins("push");
+        for r in ["TOSU", "TOSH", "TOSL"] {
+            self.ins("movf POSTDEC2, w, c");
+            let m = self.sfr_mem(r);
+            self.fo("movwf", &m);
+        }
+        if mask {
+            self.gie_back();
+        }
+        self.ins("return");
+        let ovf = format!("{}__ovf", self.cur_asm);
+        self.label(&ovf);
+        if let Some((reg, bit)) = self.tgt.stkovf.clone() {
+            let m = self.sfr_mem(&reg);
+            self.fbit("bsf", &m, bit);
+        }
+        self.ins("reset");
+        self.items.push(Item::Keep(false));
+        // The limit: overflow when FSR2 (the last byte pushed) + 3 + the frame bytes reaches the end of the stack.
+        let need = 3 + self.soft_peak;
+        let lim = match self.layout {
+            Some(l) => {
+                let o = self.obj_swstk();
+                match l.addr[o] {
+                    Some(a) if l.size[o] >= need => a + l.size[o] - need,
+                    _ => {
+                        let name = self.p.funcs[self.cur].name.clone();
+                        self.err(format!("the software stack ({} bytes) has no room for one level of the recursive routine `{name}`, which needs {need}", l.size[o]));
+                        0
+                    }
+                }
+            }
+            None => 0,
+        };
+        self.items[at.0] = Item::Ins(Ins::new(format!("movlw 0x{:02X}", lim & 0xFF)));
+        self.items[at.1] = Item::Ins(Ins::new(format!("movlw 0x{:02X}", (lim >> 8) & 0xFF)));
     }
 
     fn save_sym(&self, k: usize) -> String {
@@ -6547,6 +6721,59 @@ fn sign_ext(v: u32, w: u8) -> i64 {
 /// Levels of the hardware return stack of a device description that does not give them (the Q10's).
 pub const HW_STACK_LEVELS: u32 = 31;
 
+/// Whether the program has raw assembly anywhere: in the main program or any routine.
+pub(crate) fn has_any_asm(p: &Program) -> bool {
+    let mut lines = Vec::new();
+    crate::opt::collect_asm(&p.main.body, &mut lines);
+    for f in &p.funcs {
+        crate::opt::collect_asm(&f.body, &mut lines);
+    }
+    !lines.is_empty()
+}
+
+/// An error when raw assembly in recursive routine `f` returns by itself: the return address is on the software stack
+/// (`Gen::swret_entry`), so only `Return`, which goes through the routine's exit, may leave it.
+pub(crate) fn asm_return_in_recursive(p: &Program, f: FuncId) -> Option<String> {
+    let mut lines = Vec::new();
+    crate::opt::collect_asm(&p.funcs[f].body, &mut lines);
+    let returns = lines.iter().any(|l| {
+        let code = l.split(';').next().unwrap_or("");
+        let code = code.rsplit_once(':').map_or(code, |x| x.1);
+        matches!(code.split_whitespace().next().map(str::to_ascii_lowercase).as_deref(), Some("return" | "retlw" | "retfie"))
+    });
+    returns.then(|| format!("raw assembly in the recursive routine `{}` returns by itself; its return address is on the software stack, so leave it with Return", p.funcs[f].name))
+}
+
+/// Levels of recursion the software stack holds when a build that links C does not size it (`Target::soft_stack`).
+pub const SOFT_LEVELS: u32 = 32;
+
+/// Moves the software stack (the last object) to the largest block of general-purpose RAM outside the Access Bank
+/// that no other object uses, when that is larger than its place: a recursion is then bounded by the RAM the program
+/// leaves free. FSR2 addresses data memory linearly, so the block may span banks; it stays within one RAM range.
+fn grow_soft_stack(layout: &mut Layout, objs: &mut [Obj], tgt: &Target) {
+    let k = objs.len() - 1;
+    let mut used: Vec<(u32, u32)> = (0..k).filter_map(|i| layout.addr[i].filter(|_| layout.size[i] > 0).map(|a| (a, a + layout.size[i]))).collect();
+    used.sort();
+    let mut best = (0u32, 0u32);
+    for &(lo, hi) in &tgt.ram {
+        let mut at = lo;
+        for &(a, e) in used.iter().filter(|&&(a, e)| e > lo && a < hi) {
+            if a > at && a - at > best.1 - best.0 {
+                best = (at, a);
+            }
+            at = at.max(e);
+        }
+        if hi > at && hi - at > best.1 - best.0 {
+            best = (at, hi);
+        }
+    }
+    if best.1 - best.0 > layout.size[k] {
+        layout.addr[k] = Some(best.0);
+        layout.size[k] = best.1 - best.0;
+        objs[k].bytes = best.1 - best.0;
+    }
+}
+
 /// The most hardware-stack levels the program can use at once: the deepest chain of calls from
 /// the main program (helpers included), plus one level for each interrupt priority that can be
 /// taken on top of it, plus that handler's own deepest chain. A `call`/`rcall` in a raw `Asm`
@@ -6764,7 +6991,18 @@ fn run_pass<'p>(p: &'p Program, tgt: &'p Target, layout: Option<&'p Layout>, fac
             g.items.push(Item::Comment(format!("warg {}", p.vars[func.params[0]].asm)));
             g.fo("movwf", &m);
         }
+        g.soft_cur = 0;
+        g.soft_peak = 0;
+        let swret = g.reach[f].contains(&f);
+        if swret && let Some(e) = asm_return_in_recursive(p, f) {
+            g.span = func.span;
+            g.err(e);
+        }
+        let check = if swret { Some(g.swret_entry()) } else { None };
         g.block(&func.body);
+        if let Some(at) = check {
+            g.swret_exit(at);
+        }
         g.ranges.push((f, start, g.items.len()));
     }
     // Helpers (which may call others).
@@ -7210,6 +7448,7 @@ fn generate_inner(p: &Program, tgt: &Target) -> (Generated, Vec<String>) {
     let nvars = p.vars.len();
     let mut save_bytes = vec![0u32; p.n_saves + p.isrs.len()];
     let mut soft = g1.soft_max;
+    let mut swret = g1.swret_used;
     drop(g1);
     let mut result = None;
     for _round in 0..6 {
@@ -7228,22 +7467,37 @@ fn generate_inner(p: &Program, tgt: &Target) -> (Generated, Vec<String>) {
             let name = if k < p.n_saves { format!("__SAV{k}") } else { format!("__ISV{}", k - p.n_saves) };
             objs.push(Obj { name, bytes: n, weight: 0, force_access: false, zero: false, owner: None });
         }
-        // Every level of recursion pushes at most `soft` bytes, and the hardware stack allows 30 levels (a nested call in an argument adds a push or two).
-        objs.push(Obj { name: "__SWSTK".into(), bytes: soft * 32, weight: 0, force_access: false, zero: false, owner: None });
+        // Every level of recursion pushes a return address (three bytes) and at most `soft` bytes of frames.
+        // Unsized, it is placed with room for one level and then takes the largest block of RAM left free (`grow_soft_stack`);
+        // a build that links C keeps a fixed size, since the C data goes in the RAM left free.
+        let grow = tgt.soft_stack.is_none() && p.cfiles.is_empty() && p.externs.is_empty() && p.exports.is_empty() && p.ext_funcs.is_empty();
+        let sw_bytes = match (swret, tgt.soft_stack) {
+            (false, _) => 0,
+            (true, Some(n)) => n,
+            (true, None) if grow => soft + 3,
+            (true, None) => SOFT_LEVELS * (soft + 3),
+        };
+        objs.push(Obj { name: "__SWSTK".into(), bytes: sw_bytes, weight: 0, force_access: false, zero: false, owner: None });
         let layout = match plan_layout(&objs, tgt, &indep) {
-            Ok(l) => l,
+            Ok(mut l) => {
+                if swret && grow {
+                    grow_soft_stack(&mut l, &mut objs, tgt);
+                }
+                l
+            }
             Err(e) => {
                 errors.push((Span::default(), e));
                 Layout { addr: vec![None; objs.len()], size: vec![0; objs.len()] }
             }
         };
         let (g2, items) = run_pass(p, tgt, Some(&layout), Some(&facts));
-        let grew = (0..4).any(|r| g2.scratch_max[r] > scratch[r]) || (0..temps.len()).any(|f| g2.temp_max[f] > temps[f]) || (0..nvars).any(|i| g2.uses[i] > 0 && uses[i] == 0) || (0..save_bytes.len()).any(|k| g2.save_max[k] > save_bytes[k]) || g2.soft_max > soft;
+        let grew = (0..4).any(|r| g2.scratch_max[r] > scratch[r]) || (0..temps.len()).any(|f| g2.temp_max[f] > temps[f]) || (0..nvars).any(|i| g2.uses[i] > 0 && uses[i] == 0) || (0..save_bytes.len()).any(|k| g2.save_max[k] > save_bytes[k]) || g2.soft_max > soft || (g2.swret_used && !swret);
         if grew {
             for k in 0..save_bytes.len() {
                 save_bytes[k] = save_bytes[k].max(g2.save_max[k]);
             }
             soft = soft.max(g2.soft_max);
+            swret |= g2.swret_used;
             for r in 0..4 {
                 scratch[r] = scratch[r].max(g2.scratch_max[r]);
             }
@@ -7264,7 +7518,12 @@ fn generate_inner(p: &Program, tgt: &Target) -> (Generated, Vec<String>) {
         errors.extend(g2.errors.iter().cloned());
         let helpers: Vec<String> = g2.helpers.iter().cloned().collect();
         let levels = stack_depth(&g2, &items);
-        let ranges = inlinable_ranges(p, &isr_mask, &g2.ranges);
+        // A recursive routine's entry and exit work on its own return address, so it stays a routine.
+        let mut keep_mask = isr_mask.clone();
+        for f in 0..p.funcs.len() {
+            keep_mask[f] |= g2.reach[f].contains(&f);
+        }
+        let ranges = inlinable_ranges(p, &keep_mask, &g2.ranges);
         result = Some((objs, layout, items, helpers, levels, ranges));
         break;
     }
@@ -7551,5 +7810,44 @@ mod tests {
         assert_eq!(run("movff POSTINC0, 0x1100"), "movffl POSTINC0, 0x1100");
         assert_eq!(run("movwf FAR, c"), "movwf FAR, c");
         assert_eq!(words_of("movffl A, B"), 3);
+    }
+
+    /// `St::Add` and a whole-place `St::Clear` on an element chosen at run time update that element, not
+    /// element 0 (`place_mem` has no index, so they go through `store`).
+    #[test]
+    fn indexed_add_and_clear_use_the_index() {
+        use crate::types::{Ty, BYTE, WORD};
+        let var = |i: usize, name: &str, ty: Ty, bytes: u32| Var {
+            asm: name.into(), name: name.into(), ty, bytes, kind: VarKind::Global, owner: None, init: None, by_ref: false, volatile: i == 2,
+        };
+        let idx = Ex::new(ExK::Load(Place { base: Base::Var(1), off: 0, bit: None, idx: None, dbit: None, ty: BYTE }), 16, false);
+        let elem = |ty: Ty| Place { base: Base::Var(0), off: 0, bit: None, idx: Some(Box::new(idx.clone())), dbit: None, ty };
+        let sink = Place { base: Base::Var(2), off: 0, bit: None, idx: None, dbit: None, ty: WORD };
+        let s = |st: St| S { st, span: Default::default() };
+        let body = vec![
+            s(St::Assign(Place { base: Base::Var(1), off: 0, bit: None, idx: None, dbit: None, ty: BYTE }, Ex::konst(3, 8, false))),
+            s(St::Add(elem(WORD), 0x0102)),
+            s(St::Clear(elem(BYTE))),
+            s(St::Assign(sink, Ex::new(ExK::Load(elem(WORD)), 16, false))),
+        ];
+        let main = Func { asm: "main".into(), name: "main".into(), params: vec![], result: None, body, span: Default::default(), reg: false, ext: false, no_inline: true };
+        let p = Program { structs: Default::default(), exports: vec![], ext_funcs: vec![], externs: vec![], cfiles: vec![],
+            vars: vec![var(0, "ARR", Ty::Array(Box::new(BYTE), 8), 8), var(1, "I", BYTE, 1), var(2, "SINK", WORD, 2)],
+            funcs: vec![], flash: vec![], main, label_names: vec![], device: String::new(), clock_mhz: 64.0, config: vec![], edata: vec![],
+            isrs: vec![], n_saves: 0, isr_shadow: true, fetch_nop: true, speed: false };
+        for opt in [false, true] {
+            let tgt = Target { ram: vec![(0x100, 0x400)], access: (0, 0x60), access_sfr: (0xf60, 0x1000), sfr: Default::default(), hw_context: false,
+                ipen: None, prog_bytes: 0x8000, data_top: 0x1000, hw_stack: 31, soft_stack: None, stkovf: None, opt, keep_vars: true, debug_files: vec![], pic16: None, dspic: None };
+            let g = generate(&p, &tgt);
+            assert!(g.errors.is_empty(), "opt={opt}: {:?}", g.errors);
+            let text = &g.out.text;
+            // The element is reached through FSR0; a direct `ARR` operand would be element 0.
+            let direct: Vec<&str> = text.lines().filter(|l| {
+                let t = l.split(';').next().unwrap_or("").trim();
+                (t.starts_with("incf") || t.starts_with("addwf") || t.starts_with("addwfc") || t.starts_with("clrf") || t.starts_with("infsnz"))
+                    && t.contains("ARR")
+            }).collect();
+            assert!(direct.is_empty(), "opt={opt}: element 0 updated directly: {direct:?}\n{text}");
+        }
     }
 }

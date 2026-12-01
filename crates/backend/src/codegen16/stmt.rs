@@ -261,7 +261,7 @@ impl<'p> G<'p> {
             },
             St::Return => {
                 self.unwind_saves(0);
-                match self.isr_end.clone() {
+                match self.isr_end.clone().or_else(|| self.swret_end.clone()) {
                     Some(end) => self.br(Cc::Always, &end),
                     None => self.ins("return"),
                 }
@@ -997,13 +997,22 @@ impl<'p> G<'p> {
         let rec = self.recursive_call(f);
         let frame = if rec { self.frame_bytes() } else { Vec::new() };
         if rec {
-            self.soft_max = self.soft_max.max(frame.len() as u32);
+            // A call in an argument pushes the frame again before the first push is popped.
+            self.soft_cur += frame.len() as u32;
+            self.soft_peak = self.soft_peak.max(self.soft_cur);
+            self.soft_max = self.soft_max.max(self.soft_cur);
+            // The pointer moves past the frame before the frame is written: a handler that runs meanwhile and enters a
+            // recursive routine pushes above it, not over the bytes being copied.
             let (lo, hi) = self.load_ssp();
+            let n = frame.len() as u32;
+            self.ins(format!("movlw 0x{:02X}", n & 0xFF));
+            self.ins(format!("addwf {}, f", lo.text()));
+            self.ins(format!("movlw 0x{:02X}", (n >> 8) & 0xFF));
+            self.ins(format!("addwfc {}, f", hi.text()));
             for m in &frame {
                 self.fop("movf", m, "w");
                 self.ins("movwi FSR0++");
             }
-            self.save_ssp(&lo, &hi);
         }
         if self.p.funcs[f].reg && !rec {
             match args {
@@ -1081,8 +1090,132 @@ impl<'p> G<'p> {
                 self.fo("movwf", m);
             }
             self.save_ssp(&lo, &hi);
+            self.soft_cur -= frame.len() as u32;
             self.bsr = None;
         }
+    }
+
+    // ---- recursion: return addresses on the software stack -----------------------------------------
+
+    /// Whether interrupts can be running, so that the return-stack accesses below need GIE clear: a handler, or raw
+    /// assembly anywhere (it may enable interrupts behind the compiler's back).
+    fn swret_masks(&self) -> bool {
+        !self.p.isrs.is_empty() || crate::codegen::has_any_asm(self.p)
+    }
+
+    /// Clears GIE (INTCON bit 7, a core register) and leaves its old value in C, which the caller has cleared; nothing
+    /// up to `gie_back` may change C. Retried as in `int_control`.
+    fn gie_off(&mut self) {
+        self.ins("btfsc INTCON, 7");
+        self.ins("bsf STATUS, 0");
+        let l = self.fresh();
+        self.label(&l);
+        self.ins("bcf INTCON, 7");
+        self.items.push(Item::SkipBr("btfsc INTCON, 7".into(), l));
+    }
+
+    fn gie_back(&mut self) {
+        self.ins("btfsc STATUS, 0");
+        self.ins("bsf INTCON, 7");
+    }
+
+    fn stack_reg(&mut self, name: &str) -> Mem {
+        self.sfr(name).unwrap_or_else(|| Mem { sym: name.to_string(), base: None, off: 0, lin: false })
+    }
+
+    /// Entry of a recursive routine on the enhanced mid-range core: the return address moves from the hardware stack
+    /// (16 levels) to the software stack. The core has no PUSH or POP; STKPTR is moved and TOSH:TOSL, which are
+    /// readable and writable, are read at the position it gives [DS40002343F 9.5.1, p.52-53]. Interrupts are kept out
+    /// meanwhile (care is needed when STKPTR changes with interrupts enabled, p.53). As on the PIC18 (`codegen::Gen::
+    /// swret_entry`), the software stack is first checked for room for this level, two bytes of return address and the
+    /// most frame bytes the routine pushes before its next call, and an overflow sets STKOVF and resets.
+    /// Returns the positions of the two `movlw` of the limit, which `swret_exit` fills in.
+    pub fn swret_entry(&mut self) -> (usize, usize) {
+        self.swret_used = true;
+        let end = self.fresh();
+        self.swret_end = Some(end);
+        let obj = self.nvars + 4 + self.p.funcs.len() + 1 + self.p.n_saves + self.p.isrs.len() + 1;
+        let lo = Mem { sym: "__SSP".into(), base: self.layout.and_then(|l| l.addr[obj]), off: 0, lin: false };
+        self.items.push(Item::Keep(true));
+        // C = 1 (no borrow) when the pointer (the next free byte) >= the limit.
+        let at_lo = self.items.len();
+        self.ins("movlw 0");
+        self.fop("subwf", &lo, "w");
+        let at_hi = self.items.len();
+        self.ins("movlw 0");
+        self.fop("subwfb", &lo.at(1), "w");
+        let ovf = format!("{}__ovf", self.cur_asm);
+        self.br(Cc::C, &ovf);
+        // C is clear here.
+        let mask = self.swret_masks();
+        if mask {
+            self.gie_off();
+        }
+        let (slo, shi) = self.load_ssp();
+        for r in ["TOSL", "TOSH"] {
+            let m = self.stack_reg(r);
+            self.fop("movf", &m, "w");
+            self.ins("movwi FSR0++");
+        }
+        let sp = self.stack_reg("STKPTR");
+        self.fop("decf", &sp, "f");
+        self.save_ssp(&slo, &shi);
+        if mask {
+            self.gie_back();
+        }
+        self.items.push(Item::Keep(false));
+        (at_lo, at_hi)
+    }
+
+    /// The shared exit of a recursive routine: STKPTR moves up one, the return address goes back into TOSH:TOSL, then
+    /// RETURN (results come back in memory, so W is free). Then the overflow trap.
+    pub fn swret_exit(&mut self, at: (usize, usize)) {
+        let end = self.swret_end.take().expect("swret_entry set the exit label");
+        self.label(&end);
+        self.items.push(Item::Keep(true));
+        let mask = self.swret_masks();
+        if mask {
+            self.ins("bcf STATUS, 0");
+            self.gie_off();
+        }
+        let (slo, shi) = self.load_ssp();
+        let sp = self.stack_reg("STKPTR");
+        self.fop("incf", &sp, "f");
+        for r in ["TOSH", "TOSL"] {
+            self.ins("moviw --FSR0");
+            let m = self.stack_reg(r);
+            self.fo("movwf", &m);
+        }
+        self.save_ssp(&slo, &shi);
+        if mask {
+            self.gie_back();
+        }
+        self.ins("return");
+        let ovf = format!("{}__ovf", self.cur_asm);
+        self.label(&ovf);
+        if let Some((reg, bit)) = self.tgt.stkovf.clone()
+            && let Some(m) = self.sfr(&reg)
+        {
+            self.fbit("bsf", &m, bit);
+        }
+        self.ins("reset");
+        self.items.push(Item::Keep(false));
+        // Overflow when the pointer + 2 + the frame bytes passes the end of the stack.
+        let need = 2 + self.soft_peak;
+        let sw = self.nvars + 4 + self.p.funcs.len() + 1 + self.p.n_saves + self.p.isrs.len();
+        let lim = match self.layout {
+            Some(l) => match l.addr[sw] {
+                Some(a) if l.size[sw] >= need => fsr_addr(a) + l.size[sw] + 1 - need,
+                _ => {
+                    let name = self.p.funcs[self.cur].name.clone();
+                    self.err(format!("the software stack ({} bytes) has no room for one level of the recursive routine `{name}`, which needs {need}", l.size[sw]));
+                    0
+                }
+            },
+            None => 0,
+        };
+        self.items[at.0] = Item::Ins(Ins::new(format!("movlw 0x{:02X}", lim & 0xFF)));
+        self.items[at.1] = Item::Ins(Ins::new(format!("movlw 0x{:02X}", (lim >> 8) & 0xFF)));
     }
 
     // ---- Save ... Restore -------------------------------------------------------------------------

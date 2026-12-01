@@ -1119,11 +1119,15 @@ End Function
 A `Reentrant` routine may call itself (directly, or through other routines when the whole cycle is
 reentrant). Its variables still have fixed addresses; a recursive call first pushes the caller's
 variables and temporaries on a software stack (FSR2) and puts them back when the call returns, so
-a recursive call costs two instructions per byte of the routine's frame. The stack is sized by
-the compiler (32 pushes of the largest frame) and exists only in programs that recurse.
-Each level also uses one of the 31 hardware return-address levels, so **recursion deeper than
-about 30 calls resets the device** (stack overflow); the compiler does not know the depth and does
-not check it. `Static` locals are shared by all levels. Mutual recursion needs a forward declaration (below).
+a recursive call costs two instructions per byte of the routine's frame. A recursive routine also moves
+its return address from the hardware stack to the software stack on entry and back before it returns
+(with interrupts held off meanwhile, as the data sheet requires), so recursion is not limited by the 31
+(PIC18) or 16 (PIC16) hardware return-address levels. The software stack exists only in programs that
+recurse and takes the largest block of RAM the program leaves free (a program that links C keeps 32 levels
+of the largest frame), so the report shows that RAM as used. The compiler does not know the depth: a call
+that would overflow the software stack sets the stack-overflow flag (`PCON0.STKOVF`, where software can set
+it) and resets the device, as a hardware-stack overflow does; the program can test the flag after the
+restart. `Static` locals are shared by all levels. Mutual recursion needs a forward declaration (below).
 
 ### Forward declarations
 

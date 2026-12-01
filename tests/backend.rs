@@ -1357,7 +1357,7 @@ const P13_PARTS: [&str; 9] = ["16F13113", "16F13114", "16F13115", "16F13123", "1
 
 /// Programs of the PIC16F171xx sets that cannot run on the PIC16F13145: too big for its 1 KB of RAM or 8K words of flash, or about a
 /// peripheral it lacks (second EUSART, data EEPROM, the 16-bit PWM); `tests/exec_p13` has the 13145 versions of the last few.
-const P13_SKIP: &[&str] = &["arith_integer", "arith_word", "lib_oled", "float_compare", "float_pow2", "lib_floatlib_edge", "lib_eeprom", "eeprom_word_edge", "lib_serial2", "serial2_word_digits", "lib_pwm", "lib_pwm_pins", "lib_adc", "lib_flashwrite"];
+const P13_SKIP: &[&str] = &["reentrant_isr", "arith_integer", "arith_word", "lib_oled", "float_compare", "float_pow2", "lib_floatlib_edge", "lib_eeprom", "eeprom_word_edge", "lib_serial2", "serial2_word_digits", "lib_pwm", "lib_pwm_pins", "lib_adc", "lib_flashwrite"];
 
 /// The programs for the PIC16F13145: the portable ones and `tests/exec_p16` that fit and apply, then `tests/exec_p13`.
 fn p13_programs() -> Vec<PathBuf> {
@@ -1480,7 +1480,7 @@ const P132_PARTS: [&str; 6] = ["16F13214", "16F13215", "16F13224", "16F13225", "
 /// Programs of the PIC16F171xx sets that cannot run on the PIC16F13245 (DS40002686B): too big for its 1 KB of RAM or 8K words of flash
 /// (`lib_oled` needs a 1 KB frame buffer); `tests/exec_p132` has the versions of `lib_adc` (10 bits, TAD from 0.5 us) and `lib_flashwrite`
 /// (8K words) for the part. The part has the data EEPROM, both EUSARTs and the 16-bit PWM, so those tests run as written for the PIC16F17146.
-const P132_SKIP: &[&str] = &["arith_integer", "arith_word", "lib_oled", "float_compare", "float_pow2", "lib_floatlib_edge", "lib_adc", "lib_flashwrite"];
+const P132_SKIP: &[&str] = &["reentrant_isr", "arith_integer", "arith_word", "lib_oled", "float_compare", "float_pow2", "lib_floatlib_edge", "lib_adc", "lib_flashwrite"];
 
 /// The programs for the PIC16F13245: the portable ones and `tests/exec_p16` that fit and apply, then `tests/exec_p132`.
 fn p132_programs() -> Vec<PathBuf> {
@@ -1551,7 +1551,7 @@ const P183_PARTS: [&str; 16] = [
 
 /// Programs of the PIC16F171xx sets that do not apply to the PIC16F183xx: Timer1 and Timer2 with their clock-select and hardware-limit registers, and the library
 /// modules whose registers differ (`tests/exec_p183` has the PIC16F183xx versions).
-const P183_SKIP: &[&str] = &["lib_intosc", "lib_timer12", "lib_timer_hw", "lib_adc", "lib_eeprom", "lib_flashwrite", "lib_i2c", "lib_pwm", "lib_pwm_pins", "lib_serial", "lib_serial2", "serial2_word_digits", "lib_spi"];
+const P183_SKIP: &[&str] = &["reentrant_isr", "lib_intosc", "lib_timer12", "lib_timer_hw", "lib_adc", "lib_eeprom", "lib_flashwrite", "lib_i2c", "lib_pwm", "lib_pwm_pins", "lib_serial", "lib_serial2", "serial2_word_digits", "lib_spi"];
 
 /// The programs for the PIC16F183xx: the portable ones and `tests/exec_p16` that apply, then `tests/exec_p183`.
 fn p183_programs() -> Vec<PathBuf> {
@@ -1625,7 +1625,7 @@ const P152_PARTS: [&str; 6] = ["16F15213", "16F15214", "16F15223", "16F15224", "
 
 /// Programs of the PIC16F171xx sets that do not apply to the PIC16F152xx (or do not fit its 512 bytes of RAM and 4K words of flash): the library
 /// modules whose registers differ (`tests/exec_p152` has the PIC16F152xx versions) and the programs that are too big.
-const P152_SKIP: &[&str] = &["lib_intosc", "arith_byte", "arith_integer", "arith_shortint", "arith_word", "agg_byval", "arrays_full", "lib_oled", "float_compare", "float_pow2", "lib_floatlib_edge", "lib_adc", "lib_eeprom", "eeprom_word_edge", "lib_flashwrite", "lib_i2c", "lib_pwm", "lib_pwm_pins", "lib_serial2", "serial2_word_digits", "lib_serial", "lib_spi"];
+const P152_SKIP: &[&str] = &["reentrant_isr", "lib_intosc", "arith_byte", "arith_integer", "arith_shortint", "arith_word", "agg_byval", "arrays_full", "lib_oled", "float_compare", "float_pow2", "lib_floatlib_edge", "lib_adc", "lib_eeprom", "eeprom_word_edge", "lib_flashwrite", "lib_i2c", "lib_pwm", "lib_pwm_pins", "lib_serial2", "serial2_word_digits", "lib_serial", "lib_spi"];
 
 /// The programs for the PIC16F152xx: the portable ones and `tests/exec_p16` that apply, then `tests/exec_p152`.
 fn p152_programs() -> Vec<PathBuf> {
@@ -1701,7 +1701,7 @@ const P153_PARTS: [&str; 26] = [
 ];
 
 /// Programs of the PIC16F171xx sets that do not apply to the PIC16F153xx: the library modules whose registers differ (`tests/exec_p153` has the PIC16F153xx versions) and the programs that need data EEPROM.
-const P153_SKIP: &[&str] = &["lib_intosc", "i2c_pps_edges", "eeprom_word_edge", "lib_adc", "lib_eeprom", "lib_flashwrite", "lib_i2c", "lib_pwm", "lib_pwm_pins", "lib_serial2", "serial2_word_digits", "lib_serial", "lib_spi"];
+const P153_SKIP: &[&str] = &["reentrant_isr", "lib_intosc", "i2c_pps_edges", "eeprom_word_edge", "lib_adc", "lib_eeprom", "lib_flashwrite", "lib_i2c", "lib_pwm", "lib_pwm_pins", "lib_serial2", "serial2_word_digits", "lib_serial", "lib_spi"];
 
 /// The programs for the PIC16F153xx: the portable ones and `tests/exec_p16` that apply, then `tests/exec_p153`.
 fn p153_programs() -> Vec<PathBuf> {
@@ -1787,7 +1787,7 @@ const P180_PARTS: [&str; 2] = ["16F18056", "16F18076"];
 /// PIC16F17146 model: in each, a 4-byte (or longer) variable that sits at data address 5A0h loses its first bytes (`float_compare`: `vGe`, `lib_floatlib_edge`: `r217`, and
 /// the last results of `arith_integer` and `arith_word`). Cause found: the simulator's PIC16F18056 and PIC16F18076 models ignore every write to 5A0h..5A3h
 /// (linear 2370h..2373h), direct or through an FSR; a hand-written fill of all RAM leaves only those four bytes unwritten. The generated code and the device files are not at fault.
-const P180_SKIP: &[&str] = &["lib_intosc", "i2c_pps_edges", "arith_integer", "arith_word", "float_compare", "lib_floatlib_edge", "lib_adc", "lib_i2c", "lib_pwm", "lib_pwm_pins", "lib_serial", "lib_serial2", "lib_spi"];
+const P180_SKIP: &[&str] = &["reentrant_isr", "lib_intosc", "i2c_pps_edges", "arith_integer", "arith_word", "float_compare", "lib_floatlib_edge", "lib_adc", "lib_i2c", "lib_pwm", "lib_pwm_pins", "lib_serial", "lib_serial2", "lib_spi"];
 
 /// The programs for the PIC16F18056/76: the portable ones and `tests/exec_p16` that apply, then `tests/exec_p180`.
 fn p180_programs() -> Vec<PathBuf> {
@@ -2466,5 +2466,22 @@ fn pic16_word_divten_selection() {
         assert!(result.status.success(), "{name}: {}", String::from_utf8_lossy(&result.stderr));
         let text = std::fs::read_to_string(asm).unwrap();
         assert_eq!(text.contains("call __divten2"), specialized, "{name}: {text}");
+    }
+}
+
+/// A recursive routine keeps its return address on the software stack, so raw assembly that returns by itself would skip
+/// the routine's exit: it is refused, on the PIC18 and on the enhanced mid-range core, and named at the routine.
+#[test]
+fn asm_return_in_a_recursive_routine_is_refused() {
+    let out = scratch("asm_return_rec");
+    for (dev, cfg, clock) in [
+        ("18F27Q10", "Config FEXTOSC = OFF, RSTOSC = HFINTOSC_64MHZ, WDTE = OFF, LVP = ON", 64),
+        ("16F17146", "Config FEXTOSC = OFF, RSTOSC = HFINTOSC_32MHz, WDTE = OFF, LVP = ON", 32),
+    ] {
+        let src = out.join(format!("asmret_{dev}.bas"));
+        std::fs::write(&src, format!("Program A\nDevice = {dev}\nClock = {clock}\n{cfg}\nDim r As Byte\nReentrant Function F(ByVal n As Byte) As Byte\n    If n = 0 Then\n        Asm\n            return\n        End Asm\n    End If\n    Result = F(n - 1)\nEnd Function\nr = F(3)\n")).unwrap();
+        let r = Command::new(basil()).arg(&src).arg("-S").arg("-o").arg(out.join(format!("asmret_{dev}.hex"))).output().unwrap();
+        let text = String::from_utf8_lossy(&r.stderr).into_owned();
+        assert!(!r.status.success() && text.contains("returns by itself") && text.contains(":6:"), "{dev}:\n{text}");
     }
 }
