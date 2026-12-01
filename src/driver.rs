@@ -155,18 +155,10 @@ pub fn run_xc8_cc(xc8: &Path, dev: &Device, asm: &Path, stub: &Path, cfiles: &[P
     for (a, e) in reserved {
         cmd.arg(format!("-mreserve=ram@0x{a:X}:0x{:X}", e - 1));
     }
-    let out = cmd
-        .arg(format!("-Wl,-Map={}", map.display()))
-        .arg("-o")
-        .arg(hex)
-        .arg(asm)
-        .arg(stub)
-        .args(cfiles)
-        .output()
-        .map_err(|e| format!("cannot run {}: {e}", xc8.display()))?;
-    let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
-    text.push_str(&String::from_utf8_lossy(&out.stderr));
-    Ok(AsmRun { ok: out.status.success(), output: text })
+    cmd.arg(format!("-Wl,-Map={}", map.display()));
+    let mut inputs = vec![asm, stub];
+    inputs.extend(cfiles.iter().map(PathBuf::as_path));
+    run_in_build_dir(cmd, xc8, hex, &inputs)
 }
 
 pub struct AsmRun {
@@ -174,10 +166,85 @@ pub struct AsmRun {
     pub output: String,
 }
 
+/// A private folder for one pic-as or xc8-cc run. Both write their intermediate files (`.o`, `.i`, `.d`, `.sdb`, `.p1`,
+/// `startup.s`, ...) beside the output file, where another tool working on the program's folder can rewrite or delete them
+/// in the middle of the build: an editor's asm-lsp runs `nasm` on `prog.S`, which writes `prog.o` and deletes it again, and
+/// the link then fails with "can't open object file" or a damaged object. The output is written here instead, the finished
+/// files are copied beside the hex (`keep_outputs`), and the folder is removed when this is dropped.
+struct BuildDir(PathBuf);
+
+impl BuildDir {
+    fn new() -> Result<BuildDir, String> {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let base = std::env::temp_dir();
+        for _ in 0..64 {
+            let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let dir = base.join(format!("basil-{}-{n}", std::process::id()));
+            // create_dir, not create_dir_all: a folder (or link) of that name that is already there is never used.
+            match std::fs::create_dir(&dir) {
+                Ok(()) => return Ok(BuildDir(dir)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(format!("cannot make a build folder in {}: {e}", base.display())),
+            }
+        }
+        Err(format!("cannot make a build folder in {}: every name tried is taken", base.display()))
+    }
+
+    /// Where the tool writes the output named `hex`: the same file name, in this folder.
+    fn output(&self, hex: &Path) -> PathBuf {
+        self.0.join(hex.file_name().unwrap_or(std::ffi::OsStr::new("out.hex")))
+    }
+
+    /// Copies the files a build keeps to beside `hex`: the hex, the ELF (debug information; `-g` adds to it afterwards)
+    /// and the symbol, MPLAB debug and hexmate listing files. Copied, not renamed: the temporary folder can be on another
+    /// file system. A file the tool did not write is skipped, but a build without a hex is an error. pic-as and xc8-cc add
+    /// `.hex` to an output name that has another or no extension (`-o out/prog` writes `out/prog.hex`), so the hex is looked
+    /// for under both names. The hex is copied last, so a copy that fails part way never leaves a new hex beside the old
+    /// build's debug files.
+    fn keep_outputs(&self, hex: &Path) -> Result<(), String> {
+        let built = self.output(hex);
+        let mut hexes = vec![(built.clone(), hex.to_path_buf())];
+        if built.with_extension("hex") != built {
+            hexes.push((built.with_extension("hex"), hex.with_extension("hex")));
+        }
+        hexes.retain(|(from, _)| from.is_file());
+        if hexes.is_empty() {
+            return Err(format!("the assembler or linker reported success but wrote no {}", built.with_extension("hex").display()));
+        }
+        let others = ["elf", "sym", "cmf", "hxl"].map(|ext| (built.with_extension(ext), hex.with_extension(ext)));
+        for (from, to) in others.into_iter().filter(|(from, _)| from.is_file()).chain(hexes) {
+            std::fs::copy(&from, &to).map_err(|e| format!("cannot write {}: {e}", to.display()))?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for BuildDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Finishes `cmd` (pic-as or xc8-cc, everything but the output and the inputs) with `-o` into a private `BuildDir` and
+/// `inputs`, runs it, and keeps the finished files beside `hex` when it succeeds. When no private folder can be made (no
+/// writable temporary folder), the tool writes beside `hex` as before 0.1.313, intermediates included.
+fn run_in_build_dir(mut cmd: Command, tool: &Path, hex: &Path, inputs: &[&Path]) -> Result<AsmRun, String> {
+    let dir = BuildDir::new().ok();
+    let target = dir.as_ref().map_or_else(|| hex.to_path_buf(), |d| d.output(hex));
+    let out = cmd.arg("-o").arg(target).args(inputs).output().map_err(|e| format!("cannot run {}: {e}", tool.display()))?;
+    let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&out.stderr));
+    let ok = out.status.success();
+    if ok && let Some(d) = &dir {
+        d.keep_outputs(hex)?;
+    }
+    Ok(AsmRun { ok, output: text })
+}
+
 pub fn run_pic_as(pic_as: &Path, dev: &Device, asm: &Path, dfp: &Path, hex: &Path, map: &Path) -> Result<AsmRun, String> {
     let cpu = dev.device.name.strip_prefix("PIC").unwrap_or(&dev.device.name).to_string();
-    let out = Command::new(pic_as)
-        .arg(format!("-mcpu={cpu}"))
+    let mut cmd = Command::new(pic_as);
+    cmd.arg(format!("-mcpu={cpu}"))
         .arg(format!("-mdfp={}", dfp.display()))
         // The configuration words keep the bits the pack leaves out of `implemented` at 1 (lower.rs), which pic-as
         // reports as "truncated by" although it writes them to the hex as given.
@@ -185,15 +252,9 @@ pub fn run_pic_as(pic_as: &Path, dev: &Device, asm: &Path, dfp: &Path, hex: &Pat
         // A `call`/`goto` past the first 2K words of the enhanced mid-range core keeps only 11 address bits on purpose
         // (PCLATH, set by the `movlp` before it, holds the rest); the assembler reports that as a fixup overflow.
         .args(if dev.device.family == "pic16e" { vec!["-Wno-2092"] } else { vec![] })
-        .arg(format!("-Wl,-Map={}", map.display()))
-        .arg("-o")
-        .arg(hex)
-        .arg(asm)
-        .output()
-        .map_err(|e| format!("cannot run {}: {e}", pic_as.display()))?;
-    let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
-    text.push_str(&String::from_utf8_lossy(&out.stderr));
-    Ok(AsmRun { ok: out.status.success(), output: text })
+        // The map is written where it is named, so it goes beside the hex directly.
+        .arg(format!("-Wl,-Map={}", map.display()));
+    run_in_build_dir(cmd, pic_as, hex, &[asm])
 }
 
 /// Assembles and links the dsPIC33 output with `xc-dsc-gcc` (no start-up code or libraries: the generated start-up is the
@@ -363,5 +424,42 @@ mod tests {
         let dev = device("18F27Q10");
         let g = generated(&[(Some(0x100), 160), (Some(0x120), 80), (Some(0), 2), (Some(0x200), 3), (None, 64), (Some(0x35), 0)]);
         assert_eq!(ram_used(&dev, &g), 165);
+    }
+
+    #[test]
+    fn build_dir_keeps_the_finished_files_and_is_removed() {
+        let out = std::env::temp_dir().join(format!("basil-builddir-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out);
+        std::fs::create_dir_all(&out).unwrap();
+        let hex = out.join("prog.hex");
+        let dir = BuildDir::new().unwrap();
+        let (a, b) = (BuildDir::new().unwrap(), BuildDir::new().unwrap());
+        assert_ne!(a.0, b.0);
+        let built = dir.output(&hex);
+        assert_eq!(built.parent(), Some(dir.0.as_path()));
+        for ext in ["hex", "elf", "sym", "o", "i", "d"] {
+            std::fs::write(built.with_extension(ext), ext).unwrap();
+        }
+        dir.keep_outputs(&hex).unwrap();
+        let private = dir.0.clone();
+        drop(dir);
+        assert!(!private.exists());
+        assert_eq!(std::fs::read_to_string(&hex).unwrap(), "hex");
+        assert_eq!(std::fs::read_to_string(out.join("prog.elf")).unwrap(), "elf");
+        assert_eq!(std::fs::read_to_string(out.join("prog.sym")).unwrap(), "sym");
+        // Intermediates stay behind, and a product the tool did not write is not made up.
+        for name in ["prog.o", "prog.i", "prog.d", "prog.cmf", "prog.hxl"] {
+            assert!(!out.join(name).exists(), "{name}");
+        }
+        // `-o out/bare`: the tool writes bare.hex, which is kept as out/bare.hex.
+        let bare = out.join("bare");
+        let dir = BuildDir::new().unwrap();
+        std::fs::write(dir.output(&bare).with_extension("hex"), "hex").unwrap();
+        dir.keep_outputs(&bare).unwrap();
+        assert_eq!(std::fs::read_to_string(out.join("bare.hex")).unwrap(), "hex");
+        // A run that wrote no hex is not taken for a build.
+        let dir = BuildDir::new().unwrap();
+        assert!(dir.keep_outputs(&out.join("none.hex")).is_err());
+        std::fs::remove_dir_all(&out).unwrap();
     }
 }

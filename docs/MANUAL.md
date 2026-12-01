@@ -159,7 +159,7 @@ basil --explain CODE | --doctor | --version | --help
 
 | Option | Meaning |
 |---|---|
-| *(none)* | Compile, assemble and link. Writes `prog.hex`, with `prog.S` (the assembly), `prog.lst` (the assembly with addresses, the BASIC line of each statement and the BASIC names of the variables; on the dsPIC33 a copy of the assembly), `prog.map` and `prog.elf` beside it. On the PIC18 a program that calls C writes `prog_basil.S` instead of `prog.S` (the C compiler names its own object after the output file) and the generated `prog_cstub.c` (see *Calling C*). A folder named by `-o` is made if it does not exist. |
+| *(none)* | Compile, assemble and link. Writes `prog.hex`, with `prog.S` (the assembly), `prog.lst` (the assembly with addresses, the BASIC line of each statement and the BASIC names of the variables; on the dsPIC33 a copy of the assembly), `prog.map` and `prog.elf` beside it. On the PIC18 a program that calls C writes `prog_basil.S` instead of `prog.S` (the C compiler names its own object after the output file) and the generated `prog_cstub.c` (see *Calling C*). A folder named by `-o` is made if it does not exist. The assembler and the C compiler work in a private temporary folder: only these files (and `prog.sym`, `prog.cmf` and `prog.hxl` for MPLAB tools) are written beside the hex, never their intermediate `.o`, `.i`, `.d`, `.p1` or `startup.s` files, so another tool working on the folder (an editor's assembly language server, a file sync) cannot break the build. |
 | `--check` | Front end only (syntax, types, declarations). No output files. Fast. |
 | `--explain CODE` | Explain a diagnostic code (`E-TYPE`, `W-NARROW`, ...), with an example program and its fix for the common ones. |
 | `-S` | Stop after writing the assembly (`prog.S`). |
