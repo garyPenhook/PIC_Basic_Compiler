@@ -4120,6 +4120,7 @@ fn strip_block(b: &mut [S], is_len: LenTest) {
                     strip_ex(e, is_len);
                 }
             }
+            St::FlashSeekAt(e) => strip_ex(e, is_len),
         }
     }
 }

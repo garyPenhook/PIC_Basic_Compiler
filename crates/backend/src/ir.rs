@@ -305,6 +305,9 @@ pub enum St {
     /// Points TBLPTR at byte `n` of `Program::flash[i]`, for the `Base::FlashNext` loads that follow.
     /// With an expression (16 bits, unsigned) its value is added to the offset at run time.
     FlashSeek(usize, u32, Option<Ex>),
+    /// Points TBLPTR at the program-memory byte whose 24-bit address is the value of the expression (bit 23 is not
+    /// part of the address and must be clear), for the `Base::FlashNext` loads that follow. PIC18 only.
+    FlashSeekAt(Ex),
     If(Vec<(Ex, Vec<S>)>, Vec<S>),
     While(Ex, Vec<S>),
     Repeat(Vec<S>, Ex),
@@ -574,6 +577,7 @@ pub fn blocks_count_loop(body: &[S], var: VarId, calls: bool, reads: bool) -> bo
         St::Break | St::Return | St::Goto(_) | St::GoSub(_) | St::SubRet | St::Label(_) | St::Halt => reads,
         St::Continue | St::Int { .. } => false,
         St::FlashSeek(_, _, e) => e.as_ref().is_some_and(ex),
+        St::FlashSeekAt(e) => ex(e),
         St::DelayUs(e) | St::DelayMs(e) => ex(e),
     })
 }
@@ -607,6 +611,7 @@ pub fn mentions(body: &[S], var: VarId) -> bool {
         St::DelayUs(e) | St::DelayMs(e) => ex(e),
         St::Break | St::Continue | St::Return | St::Goto(_) | St::GoSub(_) | St::SubRet | St::Label(_) | St::Halt | St::Int { .. } => false,
         St::FlashSeek(_, _, e) => e.as_ref().is_some_and(ex),
+        St::FlashSeekAt(e) => ex(e),
     })
 }
 
@@ -745,6 +750,7 @@ impl Effects {
                     self.rmw(dst)?;
                 }
                 St::Call(f, args) => self.call(*f, args)?,
+                St::FlashSeekAt(e) => self.ex(e)?,
                 St::FlashSeek(_, _, e) => {
                     if let Some(e) = e {
                         self.ex(e)?;
@@ -943,6 +949,11 @@ fn rbw_block(body: &[S], var: VarId, bytes: u32, after_exit: bool, set: &mut boo
             }
             St::FlashSeek(_, _, e) => {
                 if e.as_ref().is_some_and(|e| ex(e, *set)) {
+                    return true;
+                }
+            }
+            St::FlashSeekAt(e) => {
+                if ex(e, *set) {
                     return true;
                 }
             }

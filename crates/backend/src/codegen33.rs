@@ -1151,6 +1151,7 @@ impl<'p> G<'p> {
                     self.i(l);
                 }
             }
+            St::FlashSeekAt(_) => self.err("a pointer into program memory is not supported on the dsPIC33"),
             St::FlashSeek(t, off, idx) => {
                 let Some(tp) = self.tblp else {
                     self.need_tblp = true;

@@ -702,6 +702,7 @@ pub(crate) fn stmt_calls(ss: &[S], out: &mut BTreeSet<FuncId>) {
                     ex_calls(e, out);
                 }
             }
+            St::FlashSeekAt(e) => ex_calls(e, out),
         }
     }
 }
@@ -5248,6 +5249,17 @@ impl<'p> Gen<'p> {
             St::Copy { dst, src, bytes } => self.copy_mem(dst, src, *bytes),
             St::Direction { place, output } => self.direction(place, *output),
             St::Call(f, args) => self.do_call(*f, args, false),
+            St::FlashSeekAt(e) => {
+                // The address is three bytes of the value; TBLPTR is loaded from them, and a table read already made
+                // is no longer where TBLPTR points.
+                self.gen_to_acc(e);
+                let (a0, a1, a2) = (self.a(0), self.a(1), self.a(2));
+                let (tl, th, tu) = (self.sfr_mem("TBLPTRL"), self.sfr_mem("TBLPTRH"), self.sfr_mem("TBLPTRU"));
+                self.movff(&tl, &a0);
+                self.movff(&th, &a1);
+                self.movff(&tu, &a2);
+                self.tbl_last = None;
+            }
             St::FlashSeek(f, off, idx) => {
                 let at = Place { base: Base::Flash(*f), off: *off, bit: None, idx: idx.clone().map(Box::new), dbit: None, ty: crate::types::Ty::Int(8, false) };
                 self.point_tblptr(&at);

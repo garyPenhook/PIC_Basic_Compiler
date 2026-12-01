@@ -145,6 +145,7 @@ impl<'p> G<'p> {
             St::StrSet { dst, cap, parts, keep } => self.str_set(dst, *cap, parts, *keep),
             St::Direction { place, output } => self.direction(place, *output),
             St::Call(f, args) => self.call_func(*f, args, false),
+            St::FlashSeekAt(_) => self.unsupported("a pointer into program memory"),
             St::FlashSeek(i, n, idx) => {
                 // FSR1 is the table pointer; `Base::FlashNext` loads read through it and advance it.
                 let p = Place { base: Base::Flash(*i), off: *n, bit: None, idx: idx.clone().map(Box::new), dbit: None, ty: crate::types::BYTE };

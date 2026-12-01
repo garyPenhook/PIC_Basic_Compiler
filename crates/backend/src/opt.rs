@@ -146,6 +146,7 @@ fn w_block<V: Visit>(v: &mut V, b: &[S]) {
                     w_ex(v, e);
                 }
             }
+            St::FlashSeekAt(e) => w_ex(v, e),
         }
     }
 }
@@ -258,6 +259,7 @@ fn m_stmt(s: &mut S, f: &mut dyn FnMut(&mut Ex)) {
                 m_ex(e, f);
             }
         }
+        St::FlashSeekAt(e) => m_ex(e, f),
     }
 }
 
@@ -1625,6 +1627,7 @@ fn value_writes(b: &[S], vars: &[Var], vals: &mut HashMap<VarId, HashSet<u32>>) 
             }
             // Every other kind writes no variable. Listed one by one, so a new kind of statement has to be decided here.
             St::FlashSeek(..)
+            | St::FlashSeekAt(_)
             | St::If(..)
             | St::While(..)
             | St::Repeat(..)
@@ -2076,7 +2079,7 @@ impl Visit for TblUse<'_> {
         self.hit |= self.users.contains(&f);
     }
     fn stmt(&mut self, s: &S) {
-        self.hit |= matches!(s.st, St::StrSet { .. } | St::Copy { .. } | St::Asm(_) | St::FlashSeek(..));
+        self.hit |= matches!(s.st, St::StrSet { .. } | St::Copy { .. } | St::Asm(_) | St::FlashSeek(..) | St::FlashSeekAt(_));
     }
 }
 
