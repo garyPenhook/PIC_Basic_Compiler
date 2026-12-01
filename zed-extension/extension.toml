@@ -8,7 +8,7 @@ description = "Language support for the basil PIC BASIC compiler: highlighting, 
 # scripts/zed-install.sh points this at a local copy of ./grammar and keeps `rev` current.
 [grammars.basil]
 repository = "file:///home/gary/.local/share/basil-zed/tree-sitter-basil"
-rev = "cd4b0e88cddedaba59a42ef067d03c898b352031"
+rev = "69462e5374ac5b6f7eb404a326f700393f0675ee"
 
 [language_servers.basil-lsp]
 name = "basil"
