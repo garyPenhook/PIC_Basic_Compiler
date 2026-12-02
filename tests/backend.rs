@@ -1133,7 +1133,7 @@ const K22_PARTS: [&str; 16] = [
 ];
 
 /// The Q10 interrupt programs of `tests/exec` raise their interrupt through PIR0; `tests/exec_k22` has the K22 versions.
-const K22_SKIP: &[&str] = &["isr_single", "isr_dual", "isr_save", "events_isr", "gosub_isr", "bit_packed_isr"];
+const K22_SKIP: &[&str] = &["isr_single", "isr_dual", "isr_save", "events_isr", "gosub_isr", "bit_packed_isr", "reentrant_isr"];
 
 /// A K22 copy of a Q-series program: the Device line, and a Q-series Config line becomes an external 64 MHz clock (FOSC = ECHPIO6), so
 /// `Clock = 64` stays true without oscillator code.
@@ -1874,11 +1874,11 @@ fn c_routines_link() {
     let out = std::env::temp_dir().join(format!("basil-c-{}", std::process::id()));
     std::fs::create_dir_all(&out).unwrap();
     let hex = out.join("c_basic.hex");
-    let r = Command::new(basil()).arg(root().join("tests/exec_c/c_basic.bas")).arg("-o").arg(&hex).output().unwrap();
+    let r = Command::new(basil()).args(["--cc", "xc8"]).arg(root().join("tests/exec_c/c_basic.bas")).arg("-o").arg(&hex).output().unwrap();
     assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
     assert!(hex.is_file());
     // `-g`: the ELF carries the Basic variables beside the C debug information, at addresses past `_basil_entry`.
-    let r = Command::new(basil()).arg("-g").arg(root().join("tests/exec_c/c_basic.bas")).arg("-o").arg(out.join("g.hex")).output().unwrap();
+    let r = Command::new(basil()).args(["--cc", "xc8"]).arg("-g").arg(root().join("tests/exec_c/c_basic.bas")).arg("-o").arg(out.join("g.hex")).output().unwrap();
     assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
     assert!(!String::from_utf8_lossy(&r.stderr).contains("warning"), "{}", String::from_utf8_lossy(&r.stderr));
     let elf = std::fs::read(out.join("g.elf")).unwrap();
@@ -1886,13 +1886,13 @@ fn c_routines_link() {
     // A handler may call a C routine inside Save; outside Save it is E-ISR-CALL like any routine.
     let src = out.join("isr.bas");
     std::fs::write(&src, "Program T\nDevice = 18F27Q10\nClock = 16\nConfig FEXTOSC = OFF, RSTOSC = HFINTOSC_64MHZ, WDTE = OFF\nCFile \"x.c\"\nExtern Sub f()\nInterrupt H()\n    Save(0, f)\n        f()\n    Restore\nEnd Interrupt\nf()\n").unwrap();
-    let r = Command::new(basil()).arg(&src).arg("-S").output().unwrap();
+    let r = Command::new(basil()).args(["--cc", "xc8"]).arg(&src).arg("-S").output().unwrap();
     assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
     std::fs::write(&src, "Program T\nDevice = 18F27Q10\nClock = 16\nConfig FEXTOSC = OFF, RSTOSC = HFINTOSC_64MHZ, WDTE = OFF\nCFile \"x.c\"\nExtern Sub f()\nInterrupt H()\n    f()\nEnd Interrupt\nf()\n").unwrap();
-    let r = Command::new(basil()).arg(&src).arg("-S").output().unwrap();
+    let r = Command::new(basil()).args(["--cc", "xc8"]).arg(&src).arg("-S").output().unwrap();
     assert!(!r.status.success());
     assert!(String::from_utf8_lossy(&r.stderr).contains("E-ISR-CALL"), "{}", String::from_utf8_lossy(&r.stderr));
-    let r = Command::new(basil()).arg(root().join("tests/exec_c/c_isr.bas")).arg("-o").arg(out.join("c_isr.hex")).output().unwrap();
+    let r = Command::new(basil()).args(["--cc", "xc8"]).arg(root().join("tests/exec_c/c_isr.bas")).arg("-o").arg(out.join("c_isr.hex")).output().unwrap();
     assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
     std::fs::remove_dir_all(&out).ok();
 }

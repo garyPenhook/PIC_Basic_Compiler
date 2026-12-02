@@ -42,7 +42,9 @@ options:
   --dfp DIR       the device pack's xc8 folder (default: $BASIL_DFP, then the pack the
                   device file names under ~/.mchp_packs/Microchip or MPLAB X's packs)
   --xc8-cc PATH   the xc8-cc C compiler (default: $BASIL_XC8CC, then the XC8 install of pic-as)
-  --cc xc8|cbasil who compiles the CFiles: xc8 (default) or cbasil, compiled into the program (needs a build with --features cbasil)
+  --cc xc8|cbasil who compiles the CFiles: xc8, or cbasil, compiled into the program (needs a build with --features cbasil).
+                  Default: cbasil for a PIC18 part in such a build, else xc8; --xc8-cc without --cc also means
+                  xc8 (BASIL_XC8CC and the settings file only say where XC8 is)
   --packs DIR     an extra folder holding device packs as <pack>/<version>/xc8 (repeatable;
                   also $BASIL_PACKS)
   --doctor        show the tools and packs found, check the packs the parts need, run a test build; exit non-zero if not ready
@@ -203,7 +205,7 @@ fn main() -> ExitCode {
     let mut pic_as: Option<PathBuf> = None;
     let mut dfp_arg: Option<PathBuf> = None;
     let mut xc8_arg: Option<PathBuf> = None;
-    let mut cc_cbasil = false;
+    let mut cc: Option<bool> = None;
     let mut pack_dirs: Vec<PathBuf> = Vec::new();
     let mut defines = Vec::new();
     let mut lib_dirs = Vec::new();
@@ -246,8 +248,8 @@ fn main() -> ExitCode {
                 None => return usage(),
             },
             "--cc" => match args.next().as_deref() {
-                Some("cbasil") => cc_cbasil = true,
-                Some("xc8") => cc_cbasil = false,
+                Some("cbasil") => cc = Some(true),
+                Some("xc8") => cc = Some(false),
                 _ => return usage(),
             },
             "--xc8-cc" => match args.next() {
@@ -294,7 +296,7 @@ fn main() -> ExitCode {
     }
 
     let mut diags = Diagnostics::default();
-    let project = load(&file, &LoadConfig { lib_dirs, defines, devices_dirs: dev_dirs.clone(), optimise }, &mut diags);
+    let mut project = load(&file, &LoadConfig { lib_dirs, defines, devices_dirs: dev_dirs.clone(), optimise }, &mut diags);
     // Run semantic analysis even after syntax errors in other units so that one run reports as
     // much as possible, but not when the main file did not parse at all.
     if project.units.is_empty() {
@@ -314,12 +316,19 @@ fn main() -> ExitCode {
     if front_errors == 0 && !check_only {
         program = lower(&project, &analysis, &mut diags);
     }
-    // `--cc cbasil`: the program's C files are compiled into it here, before the optimiser sees it.
-    if cc_cbasil && let (Some(p), Some(dev)) = (program.take(), analysis.device.as_ref()) {
+    // Set when the C files were compiled by cbasil without being asked: a later failure then says how to get XC8 back.
+    let mut defaulted = false;
+    // The program's C files are compiled into it here, before the optimiser sees it, when `--cc cbasil` asks for it or,
+    // with no `--cc`, when that is the default for the part. `--xc8-cc` names a compiler to use, so it is not ignored.
+    let asked = cc == Some(true);
+    let by_default = cc.is_none() && xc8_arg.is_none() && analysis.device.as_ref().is_some_and(|d| basil::cc::default_for(d));
+    if (asked || by_default) && let (Some(p), Some(dev)) = (program.take(), analysis.device.as_ref()) {
         if basil::cc::has_object_file(&p) {
-            eprintln!("basil: --cc cbasil: a CFile is an object or library, which cbasil cannot read; this program is built by the vendor toolchain");
+            if asked {
+                eprintln!("basil: --cc cbasil: a CFile is an object or library, which cbasil cannot read; this program is built by the vendor toolchain");
+            }
             program = Some(p);
-        } else if p.c_link() || !p.cfiles.is_empty() {
+        } else if !p.cfiles.is_empty() || (asked && p.c_link()) {
             if let Some(why) = basil::cc::unsupported(&p, dev) {
                 eprintln!("basil: --cc cbasil: {why}");
                 return ExitCode::from(1);
@@ -329,11 +338,17 @@ fn main() -> ExitCode {
                 eprintln!("basil: C file {} not found (CFile names are relative to the program's folder)", f.display());
                 return ExitCode::from(1);
             }
-            match basil::cc::compile(p, &files, dev, &start, vec![start.clone()]) {
-                Ok(q) => program = Some(q),
+            match basil::cc::compile(p, &files, dev, dfp_arg.as_deref(), &pack_dirs, vec![start.clone()], &mut project.sources) {
+                Ok(q) => {
+                    program = Some(q);
+                    defaulted = by_default;
+                }
                 Err(report) => {
                     eprint!("{report}");
                     eprintln!("basil: the C files did not compile");
+                    if by_default {
+                        default_hint();
+                    }
                     return ExitCode::from(1);
                 }
             }
@@ -397,6 +412,9 @@ fn main() -> ExitCode {
     if errors > 0 {
         eprintln!("basil: {errors} error(s), {warnings} warning(s)");
         explain_hint(&items);
+        if defaulted {
+            default_hint();
+        }
         return ExitCode::from(1);
     }
     if check_only {
@@ -537,6 +555,9 @@ fn main() -> ExitCode {
             }
             if !run.ok {
                 eprintln!("basil: the assembler or linker failed; see {}", asm_path.display());
+                if defaulted {
+                    default_hint();
+                }
                 return ExitCode::from(1);
             }
         }
@@ -576,6 +597,11 @@ fn main() -> ExitCode {
     let color = std::io::IsTerminal::is_terminal(&std::io::stderr()) && std::env::var_os("NO_COLOR").is_none();
     eprint!("{}", usage_summary(analysis.device.as_ref().unwrap(), &generated, color));
     ExitCode::SUCCESS
+}
+
+/// After a failed build whose C files went to cbasil by default.
+fn default_hint() {
+    eprintln!("basil: the C files were compiled by cbasil, the default for this part; `--cc xc8` builds them with XC8");
 }
 
 /// `basil --explain CODE`.

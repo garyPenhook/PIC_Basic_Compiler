@@ -11,7 +11,7 @@ dependencies = [
 
 [[package]]
 name = "basil"
-version = "0.1.313"
+version = "0.1.314"
 dependencies = [
  "backend",
  "cbasil",
@@ -20,7 +20,7 @@ dependencies = [
 
 [[package]]
 name = "cbasil"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "backend",
  "devdesc",
