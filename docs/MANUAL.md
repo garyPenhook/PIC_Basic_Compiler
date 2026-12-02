@@ -1661,13 +1661,14 @@ write through the pointer during the call only.
 
 ### Which C compiler
 
-A basil built with `cargo build --features cbasil` (it needs the sibling `C_Compiler` repository) compiles the `CFile`s of a
+The `basil` built in the `C_Compiler` repository (`cargo build --release` there, with this repository beside it; the
+program is `C_Compiler/target/release/basil`) compiles the `CFile`s of a
 **PIC18** program with `cbasil`, into the Basic program itself: no stub, no `basil_io`, no XC8 start-up code, and one frame
 overlay for both languages. `--cc xc8` (or naming `--xc8-cc PATH`) gives the XC8 build described below; `BASIL_XC8CC` and the
 `xc8-cc` line of the settings file only say where XC8 is and do not select it. A program with an
 object or library `CFile` is always built by XC8. `cbasil` does not accept all the C that XC8 does; its manual lists what it
-takes. The dsPIC33 uses XC-DSC unless `--cc cbasil` is given (cbasil's code is larger there). A basil built without the
-feature always uses XC8 or XC-DSC. The rest of this section describes that build.
+takes. The dsPIC33 uses XC-DSC unless `--cc cbasil` is given (cbasil's code is larger there). The `basil` built from this
+repository alone always uses XC8 or XC-DSC. The rest of this section describes that build.
 
 ### What happens when the program runs and when it is built
 
@@ -2405,8 +2406,8 @@ End Asm
 CFile "file.c"
 ```
 **Overview** Names a C source file, XC8 object or library that is linked into the program. The routines in it are
-declared with `Extern`. A program that calls an `Extern` routine is linked by `xc8-cc`, except that a basil built with the
-`cbasil` feature compiles the `.c` files of a PIC18 program into it (see *Calling C* in chapter 1 for the whole picture and
+declared with `Extern`. A program that calls an `Extern` routine is linked by `xc8-cc`, except that the basil built in the
+`C_Compiler` repository compiles the `.c` files of a PIC18 program into it (see *Calling C* in chapter 1 for the whole picture and
 the full example).
 
 **Parameters** `file.c` is relative to the folder of the main program. `CFile` goes with the `Device`, `Clock` and

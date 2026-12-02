@@ -3,14 +3,9 @@ members = [".", "crates/devdesc", "crates/backend", "tools/devgen"]
 
 [package]
 name = "basil"
-version = "0.1.314"
+version = "0.1.315"
 edition = "2024"
 
 [dependencies]
 devdesc = { path = "crates/devdesc" }
 backend = { path = "crates/backend" }
-# The C front end of the sibling repository `C_Compiler` (its ADR 0011): compiles a `CFile` into the program instead of XC8.
-cbasil = { path = "../C_Compiler", optional = true }
-
-[features]
-cbasil = ["dep:cbasil"]
