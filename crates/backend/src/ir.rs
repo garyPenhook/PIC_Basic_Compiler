@@ -587,7 +587,7 @@ pub fn blocks_count_loop(body: &[S], var: VarId, calls: bool, reads: bool) -> bo
 }
 
 /// The statement lists nested directly inside `st`.
-fn sub_blocks(st: &St) -> Vec<&[S]> {
+pub fn sub_blocks(st: &St) -> Vec<&[S]> {
     match st {
         St::If(arms, other) => arms.iter().map(|(_, b)| b.as_slice()).chain(std::iter::once(other.as_slice())).collect(),
         St::While(_, b) | St::Repeat(b, _) | St::For { body: b, .. } | St::Count { body: b, .. } | St::Save { body: b, .. } => vec![b.as_slice()],

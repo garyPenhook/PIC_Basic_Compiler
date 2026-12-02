@@ -579,6 +579,45 @@ fn reach_from(calls: &[BTreeSet<FuncId>], f: FuncId) -> BTreeSet<FuncId> {
     seen
 }
 
+/// The routines `h` reaches, not counting what it calls inside a `Save` block that names a routine's frame (`SaveIt::Func`):
+/// the block copies the frames of that routine and everything it reaches before the call and back after it, so the routine
+/// may also run in the main line or under another handler. Only calls written in the handler's own body, inside such a block,
+/// are left out; a call of the same routine anywhere else, or a statement this cannot split (a condition that calls, in a
+/// statement that holds a `Save`), still counts.
+fn reach_unsaved(p: &Program, calls: &[BTreeSet<FuncId>], h: FuncId) -> BTreeSet<FuncId> {
+    // calls of `body` outside the top-level `Save` blocks of a routine's frame; a `Save` nested in another statement is not
+    // looked for, so everything that statement calls counts
+    fn outside(body: &[S], out: &mut BTreeSet<FuncId>) {
+        for s in body {
+            match &s.st {
+                St::Save { items, .. } if items.iter().any(|i| matches!(i, SaveIt::Func(_))) => {}
+                _ => stmt_calls(std::slice::from_ref(s), out),
+            }
+        }
+    }
+    let mut first = BTreeSet::new();
+    match p.funcs.get(h) {
+        Some(f) => outside(&f.body, &mut first),
+        None => first.extend(calls[h].iter().copied()),
+    }
+    // calls that are not statements of the body (an `Asm` block, a routine reached through its address) stay
+    let covered_only: BTreeSet<FuncId> = {
+        let mut all = BTreeSet::new();
+        if let Some(f) = p.funcs.get(h) {
+            stmt_calls(&f.body, &mut all);
+        }
+        all.difference(&first).copied().collect()
+    };
+    let mut seen = BTreeSet::new();
+    let mut stack: Vec<FuncId> = calls[h].iter().copied().filter(|c| !covered_only.contains(c)).collect();
+    while let Some(g) = stack.pop() {
+        if seen.insert(g) {
+            stack.extend(calls[g].iter().copied());
+        }
+    }
+    seen
+}
+
 fn compute_facts(g: &Gen, items: &[Item]) -> Facts {
     let mut helpers: HashMap<String, (Regs, Vec<String>)> = HashMap::default();
     for (name, s, e) in &g.hranges {
@@ -7483,7 +7522,7 @@ fn generate_inner(p: &Program, tgt: &Target) -> (Generated, Vec<String>) {
     if p.isr_callees {
         // what a handler reaches is live whenever the interrupt comes: its frame is kept apart from every other
         for &(h, _) in &p.isrs {
-            for c in reach_from(&all_calls, h) {
+            for c in reach_unsaved(p, &all_calls, h) {
                 isr_mask[c] = true;
             }
         }
@@ -7491,7 +7530,7 @@ fn generate_inner(p: &Program, tgt: &Target) -> (Generated, Vec<String>) {
         let main = p.funcs.len();
         let mut owners: Vec<Vec<usize>> = vec![Vec::new(); p.funcs.len() + 1];
         for (k, &(h, _)) in p.isrs.iter().enumerate() {
-            for c in reach_from(&all_calls, h) {
+            for c in reach_unsaved(p, &all_calls, h) {
                 owners[c].push(k);
             }
         }

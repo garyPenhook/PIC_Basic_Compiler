@@ -17,9 +17,6 @@ pub fn unsupported(p: &Program, dev: &devdesc::Device) -> Option<&'static str> {
     if p.cfiles.iter().any(|f| !f.ends_with(".c")) {
         return Some("a CFile is not a .c source (an XC8 object or library)");
     }
-    if !p.isrs.is_empty() {
-        return Some("the program has an interrupt routine (C called from one is not supported yet)");
-    }
     None
 }
 
@@ -40,6 +37,16 @@ pub fn compile(p: Program, files: &[PathBuf], dev: &devdesc::Device, devices: &s
     }
     let mut fo = cbasil::front::FrontOptions::default();
     fo.include_dirs = include_dirs;
+    // the device pack's headers, after the program's own folder (`<xc.h>` includes the one for the part); a missing pack is
+    // only an error when a C file includes one of them
+    if let Ok(d) = backend::toolchain::resolve_dfp(None, &[], &dev.device.pack, &dev.device.pack_version) {
+        for sub in ["pic/include", "pic/include/proc"] {
+            let dir = d.dir.join(sub);
+            if dir.is_dir() {
+                fo.include_dirs.push(dir);
+            }
+        }
+    }
     let mut out = cbasil::front::compile_hosted(files, p, &binds, dev, &fo);
     match out.program.take() {
         Some(program) => {

@@ -1,8 +1,8 @@
 /* Uses FSR0/FSR1, PROD, TBLPTR and TABLAT (a const table, an array, 16x16 multiplies), so an interrupt
    that did not save what it touches would corrupt the result. */
 static const unsigned char rom[16] = {3, 141, 59, 26, 53, 58, 97, 93, 23, 84, 62, 64, 33, 83, 27, 95};
-static unsigned char ram[16];
 unsigned long scramble(unsigned int x, unsigned char n) {
+    unsigned char ram[16]; /* automatic: Save copies a routine's own frame, not file-scope data shared with the main line */
     unsigned long acc = x;
     unsigned char i, j;
     for (i = 0; i < n; i++) {
