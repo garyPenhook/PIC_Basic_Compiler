@@ -1926,6 +1926,31 @@ fn generate_with(p: &Program, tgt: &Target, want_tblp: bool) -> (Generated, bool
         .collect();
     // C and `Asm` can also call any routine whose address the program takes.
     let direct = crate::codegen::with_indirect_calls(p, &direct);
+    // A handler may run at any moment, so a routine it reaches must not also run in the main line or under another handler:
+    // its parameters and locals sit at fixed addresses, and an interrupt in the middle of the other call would overwrite them.
+    // (The same rule as the PIC18 generator's; a call inside a `Save` block that names the routine's frame is exempt.)
+    let mut isr_errors: Vec<(Span, String)> = Vec::new();
+    if p.isr_callees {
+        let mut calls = direct.clone();
+        let mut m = BTreeSet::new();
+        crate::codegen::stmt_calls(&p.main.body, &mut m);
+        calls.push(m);
+        let from_main = crate::codegen::reach_from(&calls, nf);
+        let mut owners: Vec<Vec<usize>> = vec![Vec::new(); nf];
+        for (k, &(h, _)) in p.isrs.iter().enumerate() {
+            for c in crate::codegen::reach_unsaved(p, &calls, h) {
+                if c < nf {
+                    owners[c].push(k);
+                }
+            }
+        }
+        for (c, o) in owners.iter().enumerate() {
+            if !o.is_empty() && (from_main.contains(&c) || o.len() > 1) {
+                let who = if o.len() > 1 { "two interrupt routines" } else { "an interrupt routine and the main line" };
+                isr_errors.push((p.funcs[c].span, format!("'{}' is called from {who}: its storage would be used by both at once; keep it in one of them", p.funcs[c].name)));
+            }
+        }
+    }
     let reach: Vec<BTreeSet<FuncId>> = (0..nf)
         .map(|f| {
             let mut seen = BTreeSet::new();
@@ -1944,7 +1969,7 @@ fn generate_with(p: &Program, tgt: &Target, want_tblp: bool) -> (Generated, bool
         out: Vec::new(),
         lbl: 0,
         loops: Vec::new(),
-        errors: Vec::new(),
+        errors: isr_errors,
         addr: addr.clone(),
         span: Span::default(),
         helpers: BTreeSet::new(),

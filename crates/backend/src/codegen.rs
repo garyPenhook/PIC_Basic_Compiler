@@ -568,7 +568,7 @@ fn scan_range(items: &[Item], s: usize, e: usize) -> (Regs, Vec<String>) {
 }
 
 /// The routines `f` reaches through the call graph (not `f` itself unless it is recursive).
-fn reach_from(calls: &[BTreeSet<FuncId>], f: FuncId) -> BTreeSet<FuncId> {
+pub(crate) fn reach_from(calls: &[BTreeSet<FuncId>], f: FuncId) -> BTreeSet<FuncId> {
     let mut seen = BTreeSet::new();
     let mut stack: Vec<FuncId> = calls[f].iter().copied().collect();
     while let Some(g) = stack.pop() {
@@ -584,7 +584,7 @@ fn reach_from(calls: &[BTreeSet<FuncId>], f: FuncId) -> BTreeSet<FuncId> {
 /// may also run in the main line or under another handler. Only calls written in the handler's own body, inside such a block,
 /// are left out; a call of the same routine anywhere else, or a statement this cannot split (a condition that calls, in a
 /// statement that holds a `Save`), still counts.
-fn reach_unsaved(p: &Program, calls: &[BTreeSet<FuncId>], h: FuncId) -> BTreeSet<FuncId> {
+pub(crate) fn reach_unsaved(p: &Program, calls: &[BTreeSet<FuncId>], h: FuncId) -> BTreeSet<FuncId> {
     // calls of `body` outside the top-level `Save` blocks of a routine's frame; a `Save` nested in another statement is not
     // looked for, so everything that statement calls counts
     fn outside(body: &[S], out: &mut BTreeSet<FuncId>) {
