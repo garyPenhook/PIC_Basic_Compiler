@@ -2530,6 +2530,8 @@ pub fn coalesce_params(p: &Program, _tgt: &crate::codegen::Target) -> Option<Pro
             let ren = |pl: &mut Place| {
                 if pl.base == Base::Var(pv) {
                     pl.base = Base::Var(qv);
+                } else if pl.base == Base::Ptr(pv) {
+                    pl.base = Base::Ptr(qv);
                 }
             };
             m_block(&mut q.funcs[g].body, &mut |e: &mut Ex| {
@@ -2626,6 +2628,9 @@ pub fn coalesce_copies(p: &Program, _tgt: &crate::codegen::Target) -> Option<Pro
             let ren = |pl: &mut Place| {
                 if pl.base == Base::Var(l) {
                     pl.base = Base::Var(pv);
+                } else if pl.base == Base::Ptr(l) {
+                    // a pointer copy: what it points to is reached through the parameter now
+                    pl.base = Base::Ptr(pv);
                 }
             };
             let body = &mut q.funcs[f].body;
@@ -4269,6 +4274,24 @@ mod local_storage_tests {
         assert!(!f.read.contains(&1) && !f.written.contains(&1));
         assert!(matches!(p.funcs[0].body[0].st, St::Clear(_)));
         assert_eq!(p.funcs[0].body.len(), 5);
+    }
+    #[test]
+    fn a_copied_parameter_that_is_a_pointer_keeps_its_accesses() {
+        // `b = base; *b = 7;` with `base` a parameter: the copy goes and the access through `b` goes through `base`
+        let tgt = crate::codegen::Target { ram: vec![(0x100, 0x400)], access: (0, 0x60),
+            access_sfr: (0xf60, 0x1000), sfr: Default::default(), hw_context: false, ipen: None,
+            prog_bytes: 0, data_top: 0x1000, hw_stack: 31, soft_stack: None, stkovf: None, opt: true, keep_vars: false,
+            debug_files: vec![], pic16: None, dspic: None };
+        let mut p = fixture();
+        p.vars[0].kind = VarKind::Param;
+        let mut through = place(1);
+        through.base = Base::Ptr(1);
+        through.ty = crate::types::BYTE;
+        p.funcs[0].body = vec![assign(1, Ex::new(ExK::Load(place(0)), 16, false)), stmt(St::Assign(through, Ex::konst(7, 8, false)))];
+        let q = coalesce_copies(&p, &tgt).expect("the copy is removed");
+        assert_eq!(q.funcs[0].body.len(), 1);
+        let St::Assign(pl, _) = &q.funcs[0].body[0].st else { panic!("an assignment") };
+        assert_eq!(pl.base, Base::Ptr(0));
     }
     #[test]
     fn absolute_reads_outside_the_routine_prevent_local_reuse() {
