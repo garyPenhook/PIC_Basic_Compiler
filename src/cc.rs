@@ -10,14 +10,17 @@ use backend::ir::Program;
 use std::path::PathBuf;
 
 /// What stops a program from using `cbasil`; the caller reports it.
-pub fn unsupported(p: &Program, dev: &devdesc::Device) -> Option<&'static str> {
-    if dev.device.family != "pic18" {
-        return Some("cbasil compiles for the PIC18 only so far");
-    }
-    if p.cfiles.iter().any(|f| !f.ends_with(".c")) {
-        return Some("a CFile is not a .c source (an XC8 object or library)");
+pub fn unsupported(_p: &Program, dev: &devdesc::Device) -> Option<&'static str> {
+    if !matches!(dev.device.family.as_str(), "pic18" | "dspic33") {
+        return Some("cbasil compiles for the PIC18 and the dsPIC33 only so far");
     }
     None
+}
+
+/// Whether some `CFile` is machine code (an XC8 or XC-DSC object or library) that cbasil cannot read: such a program is built
+/// by the vendor toolchain whole, as without `--cc cbasil` (ADR 0011).
+pub fn has_object_file(p: &Program) -> bool {
+    p.cfiles.iter().any(|f| !f.ends_with(".c"))
 }
 
 #[cfg(feature = "cbasil")]
@@ -36,6 +39,8 @@ pub fn compile(p: Program, files: &[PathBuf], dev: &devdesc::Device, devices: &s
         binds.push(Bind { name: e.name.clone(), host: e.func, dir: Dir::FromC });
     }
     let mut fo = cbasil::front::FrontOptions::default();
+    // plain `char` is unsigned in XC8 and signed in XC-DSC (DS50003589 6.7.3.7, Table 9-1)
+    fo.unsigned_char = dev.device.family == "pic18";
     fo.include_dirs = include_dirs;
     // the device pack's headers, after the program's own folder (`<xc.h>` includes the one for the part); a missing pack is
     // only an error when a C file includes one of them

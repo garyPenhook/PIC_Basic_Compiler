@@ -316,7 +316,10 @@ fn main() -> ExitCode {
     }
     // `--cc cbasil`: the program's C files are compiled into it here, before the optimiser sees it.
     if cc_cbasil && let (Some(p), Some(dev)) = (program.take(), analysis.device.as_ref()) {
-        if p.c_link() || !p.cfiles.is_empty() {
+        if basil::cc::has_object_file(&p) {
+            eprintln!("basil: --cc cbasil: a CFile is an object or library, which cbasil cannot read; this program is built by the vendor toolchain");
+            program = Some(p);
+        } else if p.c_link() || !p.cfiles.is_empty() {
             if let Some(why) = basil::cc::unsupported(&p, dev) {
                 eprintln!("basil: --cc cbasil: {why}");
                 return ExitCode::from(1);
