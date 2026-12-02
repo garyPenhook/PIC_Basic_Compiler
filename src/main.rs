@@ -42,6 +42,7 @@ options:
   --dfp DIR       the device pack's xc8 folder (default: $BASIL_DFP, then the pack the
                   device file names under ~/.mchp_packs/Microchip or MPLAB X's packs)
   --xc8-cc PATH   the xc8-cc C compiler (default: $BASIL_XC8CC, then the XC8 install of pic-as)
+  --cc xc8|cbasil who compiles the CFiles: xc8 (default) or cbasil, compiled into the program (needs a build with --features cbasil)
   --packs DIR     an extra folder holding device packs as <pack>/<version>/xc8 (repeatable;
                   also $BASIL_PACKS)
   --doctor        show the tools and packs found, check the packs the parts need, run a test build; exit non-zero if not ready
@@ -202,6 +203,7 @@ fn main() -> ExitCode {
     let mut pic_as: Option<PathBuf> = None;
     let mut dfp_arg: Option<PathBuf> = None;
     let mut xc8_arg: Option<PathBuf> = None;
+    let mut cc_cbasil = false;
     let mut pack_dirs: Vec<PathBuf> = Vec::new();
     let mut defines = Vec::new();
     let mut lib_dirs = Vec::new();
@@ -242,6 +244,11 @@ fn main() -> ExitCode {
             "--dfp" => match args.next() {
                 Some(v) => dfp_arg = Some(PathBuf::from(v)),
                 None => return usage(),
+            },
+            "--cc" => match args.next().as_deref() {
+                Some("cbasil") => cc_cbasil = true,
+                Some("xc8") => cc_cbasil = false,
+                _ => return usage(),
             },
             "--xc8-cc" => match args.next() {
                 Some(v) => xc8_arg = Some(PathBuf::from(v)),
@@ -306,6 +313,30 @@ fn main() -> ExitCode {
     let mut program = None;
     if front_errors == 0 && !check_only {
         program = lower(&project, &analysis, &mut diags);
+    }
+    // `--cc cbasil`: the program's C files are compiled into it here, before the optimiser sees it.
+    if cc_cbasil && let (Some(p), Some(dev)) = (program.take(), analysis.device.as_ref()) {
+        if p.c_link() || !p.cfiles.is_empty() {
+            if let Some(why) = basil::cc::unsupported(&p, dev) {
+                eprintln!("basil: --cc cbasil: {why}");
+                return ExitCode::from(1);
+            }
+            let files: Vec<PathBuf> = p.cfiles.iter().map(|f| start.join(f)).collect();
+            if let Some(f) = files.iter().find(|f| !f.is_file()) {
+                eprintln!("basil: C file {} not found (CFile names are relative to the program's folder)", f.display());
+                return ExitCode::from(1);
+            }
+            match basil::cc::compile(p, &files, dev, &start, vec![start.clone()]) {
+                Ok(q) => program = Some(q),
+                Err(report) => {
+                    eprint!("{report}");
+                    eprintln!("basil: the C files did not compile");
+                    return ExitCode::from(1);
+                }
+            }
+        } else {
+            program = Some(p);
+        }
     }
     // The target is built once: the size trials of the optimiser and the final build see the same options.
     let target = analysis.device.as_ref().map(|dev| {

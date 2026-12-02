@@ -6,6 +6,7 @@
 pub use backend::{asm, codegen, codegen16, codegen33, cycles, diag, driver, dwarf, expand, fxhash, ir, listing, opt, outline, peephole, toolchain, types};
 
 pub mod ast;
+pub mod cc;
 pub mod embedded;
 pub mod explain;
 pub mod lexer;
