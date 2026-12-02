@@ -509,6 +509,10 @@ pub struct Program {
     pub n_saves: usize,
     /// `#option ISR_SHADOW`: a handler may use the hardware shadow registers.
     pub isr_shadow: bool,
+    /// Interrupt handlers may call routines (the C front end). Everything a handler reaches then gets storage that no other
+    /// routine's frame overlays, the handler saves the registers those routines use, and a routine reachable from a handler
+    /// and also from the main line or another handler is an error (its frame would be used by both at once).
+    pub isr_callees: bool,
     /// `#option FetchNop` (default on): see `codegen16`, erratum 1.3.1 of the PIC16F13145 family.
     pub fetch_nop: bool,
     /// `Option Optimize = Speed`: code that is faster but larger than the size-balanced form is allowed.

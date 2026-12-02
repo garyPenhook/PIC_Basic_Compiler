@@ -567,6 +567,18 @@ fn scan_range(items: &[Item], s: usize, e: usize) -> (Regs, Vec<String>) {
     (r, calls)
 }
 
+/// The routines `f` reaches through the call graph (not `f` itself unless it is recursive).
+fn reach_from(calls: &[BTreeSet<FuncId>], f: FuncId) -> BTreeSet<FuncId> {
+    let mut seen = BTreeSet::new();
+    let mut stack: Vec<FuncId> = calls[f].iter().copied().collect();
+    while let Some(g) = stack.pop() {
+        if seen.insert(g) {
+            stack.extend(calls[g].iter().copied());
+        }
+    }
+    seen
+}
+
 fn compute_facts(g: &Gen, items: &[Item]) -> Facts {
     let mut helpers: HashMap<String, (Regs, Vec<String>)> = HashMap::default();
     for (name, s, e) in &g.hranges {
@@ -590,7 +602,18 @@ fn compute_facts(g: &Gen, items: &[Item]) -> Facts {
         regs[*f] = r;
     }
     // `save_block` copies the frames of everything a block can reach, a routine called through its address included.
-    Facts { regs, calls: with_indirect_calls(g.p, &g.calls) }
+    let calls = with_indirect_calls(g.p, &g.calls);
+    if g.p.isr_callees {
+        // A handler saves what the routines it calls use as well.
+        for &(f, _) in &g.p.isrs {
+            let mut merged = regs[f].clone();
+            for c in reach_from(&calls, f) {
+                merged.merge(&regs[c]);
+            }
+            regs[f] = merged;
+        }
+    }
+    Facts { regs, calls }
 }
 
 // Routines called anywhere in a statement list.
@@ -7456,7 +7479,31 @@ fn generate_inner(p: &Program, tgt: &Target) -> (Generated, Vec<String>) {
     for &(f, _) in &p.isrs {
         isr_mask[f] = true;
     }
-    let indep = independent(&with_indirect_calls(p, &g1.calls), &isr_mask);
+    let all_calls = with_indirect_calls(p, &g1.calls);
+    if p.isr_callees {
+        // what a handler reaches is live whenever the interrupt comes: its frame is kept apart from every other
+        for &(h, _) in &p.isrs {
+            for c in reach_from(&all_calls, h) {
+                isr_mask[c] = true;
+            }
+        }
+        // ... and it may not also run in the main line or under another handler: one frame cannot serve two at once
+        let main = p.funcs.len();
+        let mut owners: Vec<Vec<usize>> = vec![Vec::new(); p.funcs.len() + 1];
+        for (k, &(h, _)) in p.isrs.iter().enumerate() {
+            for c in reach_from(&all_calls, h) {
+                owners[c].push(k);
+            }
+        }
+        let from_main = reach_from(&all_calls, main);
+        for (c, o) in owners.iter().enumerate().take(p.funcs.len()) {
+            if !o.is_empty() && (from_main.contains(&c) || o.len() > 1) {
+                let who = if o.len() > 1 { "two interrupt routines" } else { "an interrupt routine and the main line" };
+                errors.push((p.funcs[c].span, format!("'{}' is called from {who}: its storage would be used by both at once; keep it in one of them", p.funcs[c].name)));
+            }
+        }
+    }
+    let indep = independent(&all_calls, &isr_mask);
     let nvars = p.vars.len();
     let mut save_bytes = vec![0u32; p.n_saves + p.isrs.len()];
     let mut soft = g1.soft_max;
@@ -7846,7 +7893,7 @@ mod tests {
         let p = Program { structs: Default::default(), exports: vec![], ext_funcs: vec![], externs: vec![], cfiles: vec![],
             vars: vec![var(0, "ARR", Ty::Array(Box::new(BYTE), 8), 8), var(1, "I", BYTE, 1), var(2, "SINK", WORD, 2)],
             funcs: vec![], flash: vec![], main, label_names: vec![], device: String::new(), clock_mhz: 64.0, config: vec![], edata: vec![],
-            isrs: vec![], n_saves: 0, isr_shadow: true, fetch_nop: true, speed: false };
+            isrs: vec![], n_saves: 0, isr_shadow: true, isr_callees: false, fetch_nop: true, speed: false };
         for opt in [false, true] {
             let tgt = Target { ram: vec![(0x100, 0x400)], access: (0, 0x60), access_sfr: (0xf60, 0x1000), sfr: Default::default(), hw_context: false,
                 ipen: None, prog_bytes: 0x8000, data_top: 0x1000, hw_stack: 31, soft_stack: None, stkovf: None, opt, keep_vars: true, debug_files: vec![], pic16: None, dspic: None };

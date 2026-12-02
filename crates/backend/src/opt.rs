@@ -4258,7 +4258,7 @@ mod local_storage_tests {
                 by_ref: false, volatile: false }).collect(),
             funcs: vec![func.clone()], flash: vec![], main: Func { body: vec![], ..func }, label_names: vec![],
             device: String::new(), clock_mhz: 64.0, config: vec![], edata: vec![], isrs: vec![], n_saves: 0,
-            isr_shadow: true, fetch_nop: true, speed: false }
+            isr_shadow: true, isr_callees: false, fetch_nop: true, speed: false }
     }
     #[test]
     fn separate_phases_reuse_storage_and_drop_only_the_replaced_entry_clear() {
