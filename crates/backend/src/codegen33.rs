@@ -27,6 +27,20 @@ use std::collections::BTreeSet;
 /// Direct (file register) operands of byte instructions have 13 address bits.
 const NEAR: u32 = 0x2000;
 
+/// The trap vectors a handler may fill, by their XC-DSC names without the leading underscore (DS70005399D Table 7-1, p.84),
+/// and the default handler the linker script puts in every vector nobody fills (`p33CK64MC105.gld`, `.ivt`). Their
+/// symbols are `__<name>`, where an interrupt source's is `__<source>Interrupt`.
+pub const TRAPS: [&str; 7] = ["OscillatorFail", "AddressError", "HardTrapError", "StackError", "MathError", "SoftTrapError", "DefaultInterrupt"];
+
+/// The vector symbol of a handler named `name` (an interrupt source of `sources`, or a trap of `TRAPS`), compared without
+/// regard to case.
+pub fn vector_symbol(sources: &[String], name: &str) -> Option<String> {
+    if let Some(s) = sources.iter().find(|v| v.eq_ignore_ascii_case(name)) {
+        return Some(format!("__{s}Interrupt"));
+    }
+    TRAPS.iter().find(|t| t.eq_ignore_ascii_case(name)).map(|t| format!("__{t}"))
+}
+
 fn sz(w: u8) -> u8 {
     if w <= 8 {
         1
@@ -2021,6 +2035,17 @@ fn generate_with(p: &Program, tgt: &Target, want_tblp: bool) -> (Generated, bool
             }
         }
     }
+    // GIE (INTCON2[15]) is 1 after a Reset (DS70005399D Register 7-4, p.95; Table 4-6, p.46), so a handler runs once its
+    // IECx bit is set, as XC-DSC code expects. The device pack's description resets it to 0 (`por` 000----0----0000), and
+    // MDB takes that, so a program with a handler sets it: the same on the part, and the simulator then agrees. With C linked
+    // (the vendor start-up), a handler can sit in an object file the generator does not see, so it is set then too. On the
+    // part GIE has been 1 since the Reset, so nothing is taken from here on that the part would not take.
+    if !p.isrs.is_empty() || c {
+        match tgt.sfr.get("INTCON2") {
+            Some(a) => g.i(format!("bset 0x{a:X},#15")),
+            None => g.errors.push((Span::default(), "the device description has no INTCON2".into())),
+        }
+    }
     g.span = p.main.span;
     g.cur = nf;
     g.block(&p.main.body);
@@ -2046,19 +2071,27 @@ fn generate_with(p: &Program, tgt: &Target, want_tblp: bool) -> (Generated, bool
         func_words.push((f.asm.clone(), now - before));
         before = now;
     }
-    // Interrupt handlers: the linker script's vector table names `__<Source>Interrupt`.
+    // Interrupt handlers: the linker script's vector table names `__<Source>Interrupt`, and `__<Trap>` for the traps.
     for &(f, _) in &p.isrs {
         let func = &p.funcs[f];
-        let Some(src) = mem.vectors.iter().find(|v| v.eq_ignore_ascii_case(&func.name)) else {
-            g.errors.push((func.span, format!("`{}` is not an interrupt source of this part: name the handler after the source (T1, INT0, U1RX, ...; see the IFSx registers)", func.name)));
+        let Some(sym) = vector_symbol(&mem.vectors, &func.name) else {
+            let alt = func.name.len() > 3 && func.name[..3].eq_ignore_ascii_case("Alt");
+            g.errors.push((
+                func.span,
+                if alt {
+                    format!("`{}`: the alternate interrupt vector table is not supported (it needs a Boot Segment, BSEN and AIVTDIS in FSEC and BSLIM, DS70005399D 7.1.1); name the handler after the source", func.name)
+                } else {
+                    format!("`{}` is not an interrupt source or trap of this part: name the handler after the source (T1, INT0, U1RX, ...; see the IFSx registers) or the trap (AddressError, StackError, MathError, ...; DefaultInterrupt for every vector without a handler)", func.name)
+                },
+            ));
             continue;
         };
         g.cur = f;
         g.span = func.span;
         let end = g.fresh();
         g.isr_end = Some(end.clone());
-        g.out.push(format!("        .global __{src}Interrupt"));
-        g.out.push(format!("__{src}Interrupt:"));
+        g.out.push(format!("        .global {sym}"));
+        g.out.push(format!("{sym}:"));
         // The body first, to learn whether the string cursor registers need saving.
         let outer = std::mem::take(&mut g.out);
         g.block(&func.body);

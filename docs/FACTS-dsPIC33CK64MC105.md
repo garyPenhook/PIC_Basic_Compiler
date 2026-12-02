@@ -37,8 +37,16 @@ Facts marked *(simulator)* were checked in MDB (MPLAB X 6.35) with the generated
 
 ## Interrupts
 
-* `INTCON2.GIE` is bit 15 and **resets to 1** [DS Register 7-4 p.95]; the pack's `por` string shows 0, which is wrong.
-  `Enable`/`Disable` set and clear it. A source is enabled by its `IECx` bit and its flag in `IFSx` is cleared by the
+* `INTCON2.GIE` is bit 15 and **resets to 1** [DS Register 7-4 p.95; Table 4-6 p.46: `100----0----0000`]; the pack's `por` string
+  shows 0 (`000----0----0000`, `DSPIC33CK64MC105.PIC` of DFP 1.11.412), which is wrong, and MDB takes the pack's value *(simulator)*:
+  a handler is never taken until something sets GIE. The start-up code of a program with a handler (or linked with C) therefore
+  sets it, which is what the part has anyway. `Enable`/`Disable` set and clear it.
+* Trap vectors [DS Table 7-1 p.84]: `_OscillatorFail` (flag `INTCON1[1]`), `_AddressError` (`INTCON1[3]`), `_HardTrapError` (ECC
+  double-bit `INTCON4[1]`; software generated `INTCON4[0]` `SGHT`, raised by `INTCON2[13]` `SWTRAP`), `_StackError` (`INTCON1[2]`),
+  `_MathError` (`INTCON1[4]`), `_SoftTrapError` (`INTCON3[15,8,4]`); fixed priorities 9 to 15. The linker script fills every vector
+  nobody defines with `__DefaultInterrupt`. Checked in the simulator: the software trap taken once per `SWTRAP` write when the
+  handler clears `SGHT` and `SWTRAP` (`tests/exec_dspic/isr_trap.bas`).
+* The alternate vector table needs the Boot Segment (`BSEN`, `AIVTDIS` in `FSEC`, `BSLIM`) and `INTCON2.AIVTEN` [DS 7.1.1 p.81]; not supported. A source is enabled by its `IECx` bit and its flag in `IFSx` is cleared by the
   handler, as on the other parts.
 * The vector table names are the pack's `__<Source>Interrupt` (`__T1Interrupt`, `__INT0Interrupt`, `__U1RXInterrupt` ...).
   A handler is declared as `Interrupt T1() ... End Interrupt`; the name must be one of the `IFSx` flag names without

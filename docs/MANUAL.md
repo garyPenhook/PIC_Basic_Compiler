@@ -1180,7 +1180,14 @@ no parameters, no result, and is never called by name.
   enabled together. The handler is named after its source (`Interrupt T1()`, `Interrupt INT0()`, `Interrupt U1RX()`: the `IFSx` flag
   name without `IF`). Without a priority it runs at the reset priority 4. `Interrupt T1(5)` (a constant from 1 to 7; `ipLow` is 2 and `ipHigh`
   is 6 on this part) makes the start-up code write 5 to `IPC0.T1IP`, and a handler of a higher priority then interrupts one of a lower priority
-  (same priority does not nest). `Enable` and `Disable` set and clear `INTCON2.GIE` for all of them.
+  (same priority does not nest). `Enable` and `Disable` set and clear `INTCON2.GIE` for all of them. `GIE` is 1 after a Reset
+  (DS70005399D Register 7-4), and the start-up code of a program with a handler sets it again, so a source runs its handler as soon
+  as its `IECx` bit is set, `Enable` or not; the simulator, which takes the device pack's value 0, behaves the same.
+  A trap handler is named after the trap (DS70005399D Table 7-1): `Interrupt AddressError()`, `StackError`, `MathError`,
+  `OscillatorFail`, `HardTrapError` (also the software trap, `INTCON2.SWTRAP`), `SoftTrapError`; `Interrupt DefaultInterrupt()` fills
+  every vector that has no handler. A trap's priority is fixed, so it takes none (`E-ISR-PRIO`), and the handler must clear the trap's
+  flag in `INTCON1`, `INTCON3` or `INTCON4` before it ends, or the trap is taken again. The alternate vector table (`Interrupt AltT1()`)
+  is not supported: it needs a Boot Segment.
 * **PIC18F27Q10 and PIC18(L)F2x/4xK22.** Two fixed vectors: high priority at 0008h and low priority at 0018h
   (DS40002043F 15.3, DS40001412H 9.3). With one handler the compiler leaves priorities off (`IPEN` = 0) and the handler
   takes every interrupt. `IPEN` is in `INTCON` on the Q10 and in `RCON` on the K22; the compiler sets it for you.

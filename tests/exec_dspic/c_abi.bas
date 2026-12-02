@@ -44,7 +44,9 @@ l = sevenlong(1000000000, 3, 3, 4)
 hf = fmix(1.5, 3, 2.5)
 f = Integer(hf)
 x = call_sum7()
-PR1 = 100
+' The handler (context, the Save of every frame the C call can reach, the call) takes about 100 cycles: the period must be well
+' above that, or the interrupts come back to back and the main line starves (PR1 = 100 overflowed the stack in MDB).
+PR1 = 2000
 T1CON = 0
 IFS0.T1IF = 0
 IEC0.T1IE = 1

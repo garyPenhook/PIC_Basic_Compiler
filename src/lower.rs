@@ -699,6 +699,11 @@ impl<'a> Lowerer<'a> {
 
     /// Start-up code that writes `prio` to the priority field (`<source>IP` of an `IPCx` register) of the dsPIC33 interrupt source `name`.
     fn set_isr_priority(&mut self, name: &Ident, prio: u32) {
+        if crate::codegen33::TRAPS.iter().any(|t| t.eq_ignore_ascii_case(&name.name)) {
+            let why = if name.name.eq_ignore_ascii_case("DefaultInterrupt") { "it serves every vector without a handler, at that source's priority" } else { "a trap's priority is fixed (9 to 15, DS70005399D Table 7-1)" };
+            self.err("E-ISR-PRIO", name.span, format!("`{}` takes no priority: {why}", name.name));
+            return;
+        }
         let field = format!("{}IP", name.name);
         let found = self.a.device.as_ref().and_then(|dv| {
             dv.sfr
